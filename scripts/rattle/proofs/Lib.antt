@@ -1,0 +1,19 @@
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use
+    List, cond, eqb, ℕ, ◌*◌, ◌^◌, ◌-◌, ◌∷◌, ◌++◌, [], ◌≡◌, refl
+from native.List use get_or
+from Rattle.native_vm.specs use ext
+from Rattle.core.specs.Lemmas.Auto use with_elements
+
+pub pad : (xs : List ℕ) (i : ℕ) → get_or (xs ++ [ 0 ]) i 0 ≡ get_or xs i 0
+pad [] zero = refl
+pad [] (suc _) = refl
+pad (_ ∷ _) zero = refl
+pad (_ ∷ xs) (suc i) = pad xs i
+
+pub access : (xs : List ℕ) (i : ℕ) →
+    ext xs i ≡ cond (eqb i 0) (0x31 * 2 ^ 56) (get_or xs (i - 1) 0)
+access _ zero = refl
+access xs (suc i) = grind (pad xs i)
+
+pub ruleset default_tactic = (with_elements, access)
