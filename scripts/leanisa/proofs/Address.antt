@@ -1,0 +1,24 @@
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+-- An address index represents a power of g. Only the right identity and
+-- associativity of the ISA's multiplication are needed for this conversion.
+mod _ {K : Type 0} (one g : K) (mul : K → K → K)
+    (unit-law : (x : K) → mul x one ≡ x)
+    (assoc : (x y z : K) → mul (mul x y) z ≡ mul x (mul y z)) where
+
+  abbrev pub address : ℕ → K
+  address zero = one
+  address (suc i) = mul (address i) g
+
+  pub relative : (fp o : ℕ) → address (fp + o) ≡ mul (address fp) (address o)
+  relative fp zero = let base : fp + 0 ≡ fp = omega in ap address base ∙ sym (unit-law (address fp))
+  relative fp (suc o) =
+    let add : fp + suc o ≡ suc (fp + o) = omega in
+    ap address add ∙ ap (λ v. mul v g) (relative fp o) ∙ assoc (address fp) (address o) g
+
+  pub advance : (pc : ℕ) → address (pc + 1) ≡ mul (address pc) g
+  advance pc =
+    let add : pc + 1 ≡ suc pc = omega in
+    ap address add

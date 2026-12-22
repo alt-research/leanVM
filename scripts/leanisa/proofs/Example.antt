@@ -1,0 +1,4 @@
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set, at_set_same, at_set_other
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from native.List use elements, set-set
+pub ruleset default_tactic = (with_elements, elements, set-set, at_set, at_set_same, at_set_other)

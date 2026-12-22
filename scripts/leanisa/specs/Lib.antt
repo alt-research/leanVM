@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], false, length, max, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌≥◌, ◌⊎◌
+from Rattle.leanisa.types use
+    Cell, Conflict, F192, Fault, Linked, Mem, OutOfMemory, Srow, Unwritten, Written, verifier-E
+from native.List use get_or, set
+
+-- The primitive store reports whether the target was linked on entry.
+abbrev pub Stored : Mem → ℕ → Cell → F192 → Result Bool Fault → Mem → Type 0
+Stored m i c v r m' =
+    ((c.state ≡ Written) × (c.word ≢ v) × (r ≡ Err Conflict) × (m' ≡ m))
+    ⊎ (((c.state ≢ Written) ⊎ (c.word ≡ v)) ×
+       (r ≡ Ok (elim c.state [ Linked ↦ true | Unwritten ↦ false | Written ↦ false ])) ×
+       (m' ≡ record m { cells = set m.cells i (record c { word = v; state = Written }) }))
+
+-- Reads use the logical zero cell beyond the allocated prefix.
+abbrev pub empty : Cell
+empty = record { word = record { c0 = 0; c1 = 0; c2 = 0 }; count = 0; state = Unwritten }
+
+abbrev pub cell : Mem → ℕ → Cell
+cell m i = get_or m.cells i empty
+
+abbrev pub ready : Mem → ℕ → Type 0
+ready m i = (i < length m.cells) × ((cell m i).state ≢ Linked) × ((cell m i).count + 1 < 2 ^ 32)
+
+abbrev pub can_set : Cell → F192 → Type 0
+can_set c v = (c.state ≢ Written) ⊎ (c.word ≡ v)
+
+abbrev pub bad : Cell → F192 → Type 0
+bad c v = (c.state ≡ Written) × (c.word ≢ v)
+
+abbrev pub filled : Mem → ℕ → F192 → Mem
+filled m i v = record m { cells = set m.cells i (record (cell m i) { word = v; state = Written }) }
+
+abbrev pub counted : Mem → ℕ → Mem
+counted m i = record {
+   cells = set m.cells i (record (cell m i) { count = (cell m i).count + 1 });
+   counts = max m.counts ((cell m i).count + 1)
+}
+
+abbrev pub Put : Mem → ℕ → F192 → Result ⊤ Fault → Mem → Type 0
+Put m i v r post =
+    (bad (cell m i) v × (r ≡ Err Conflict) × (post ≡ m)) ⊎
+    (can_set (cell m i) v × (r ≡ Ok tt) × (post ≡ filled m i v))
+
+abbrev pub Counted : Mem → ℕ → F192 → Result ℕ Fault → Mem → Type 0
+Counted m i v r post =
+    (bad (cell m i) v × (r ≡ Err Conflict) × (post ≡ m)) ⊎
+    (can_set (cell m i) v × (r ≡ Ok (cell m i).count) × (post ≡ counted (filled m i v) i))
+
+abbrev pub encode : verifier-E → F192
+encode k = record { c0 = k.c0; c1 = k.c1; c2 = k.c2 }
+
+abbrev pub visits : List ℕ → ℕ → ℕ
+visits v pc = get_or v pc 0
+
+abbrev pub fetch : List ℕ → ℕ → List ℕ
+fetch v pc = set v pc (visits v pc + 1)
+
+-- The three disjoint outcomes of a dispatched SET. A successful row
+-- records the counters from before the instruction.
+abbrev pub Step : Mem → List Srow → ℕ → ℕ → ℕ → verifier-E → ℕ → ℕ →
+    Result (ℕ × ℕ × ℕ) Fault → Mem → List Srow → Type 0
+Step m rows pc fp o k steps b r post rows' =
+    let i = fp + o in
+    let v = encode k in
+    let c = cell m i in
+    let entry : Srow = record { pc = pc; fp = fp; r = c.count; bytecode_read = b } in
+    ((i ≥ 2 ^ 28) × (r ≡ Err OutOfMemory) × (post ≡ m) × (rows' ≡ rows)) ⊎
+    ((i < 2 ^ 28) × bad c v × (r ≡ Err Conflict) × (post ≡ m) × (rows' ≡ rows)) ⊎
+    ((i < 2 ^ 28) × can_set c v × (r ≡ Ok (pc + 1, fp, steps + 1)) ×
+      (post ≡ counted (filled m i v) i) × (rows' ≡ rows ++ [ entry ]))

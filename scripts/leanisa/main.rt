@@ -1,0 +1,47 @@
+#![targets("x86_64-linux")]
+
+use leanisa::{Mem, Cell, State, F192};
+use leanisa::verifier::E;
+use leanisa::dispatch::step;
+
+#[total]
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    let zero = F192::new(0, 0, 0);
+    let empty = Cell { word: zero, count: 0, state: State::Unwritten };
+    let mut cells = Vec::new();
+    cells.push(Cell { word: zero, count: 0, state: State::Written });
+    cells.push(Cell { word: zero, count: 0, state: State::Written });
+    cells.push(empty);
+    cells.push(empty);
+    let mut m = Mem { cells, counts: 0 };
+    let mut rows = Vec::new();
+    let mut reads = [0u32; 4];
+    let k = E { c0: 7, c1: 8, c2: 9 };
+    let (pc, fp, steps) = step(&mut m, &mut rows, &mut reads, 0, 0, 2, k, 0).unwrap();
+    if pc != 1 || fp != 0 || steps != 1 || m.cells[2].word.c2 != 9 || rows.len() != 1 {
+        return 1;
+    }
+    let (pc, fp, steps) = step(&mut m, &mut rows, &mut reads, pc, fp, 2, k, steps).unwrap();
+    if pc != 2 || fp != 0 || steps != 2 || m.cells[2].count != 2 || rows[1].r != 1 {
+        return 2;
+    }
+    let err = step(&mut m, &mut rows, &mut reads, pc, fp, 2, E { c0: 7, c1: 8, c2: 10 }, steps);
+    if !matches!(err, Err(leanisa::Fault::Conflict)) || m.cells[2].word.c2 != 9 || rows.len() != 2 {
+        return 3;
+    }
+    if reads[2] != 1 { return 4; }
+    if m.counts != 2 { return 4; }
+    if rows[1].pc != 1 { return 4; }
+    if m.cells[3].state != State::Unwritten {
+        return 4;
+    }
+    if !matches!(leanisa::cell_at(1, 268435455), Err(leanisa::Fault::OutOfMemory)) {
+        return 5;
+    }
+    if leanisa::cell_at(1, 268435454).unwrap() != 268435455 {
+        return 6;
+    }
+    0
+}

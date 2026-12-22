@@ -1,0 +1,94 @@
+from RattleGenerated.Prelude use None, Option, Some, cond, eqb, inl, inr, refl, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌↔◌, ◌⊎◌
+from native.Decide use ℕ_discrete
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, sym, ◌∙◌
+
+-- A SET_CONSTANT writes a single cell. The frame hypothesis requires an unlinked
+-- cell or a memory indexed by link classes. Only cells below n are observed.
+abbrev pub Word : Type 0
+Word = ℕ × ℕ × ℕ
+
+abbrev pub Memory : Type 0
+Memory = ℕ → Option Word
+
+abbrev pub Image : Type 0
+Image = ℕ → Word
+
+abbrev pub Consistent : ℕ → Memory → Image → Type 0
+Consistent n mem image = (i : ℕ) → i < n → (w : Word) → mem i ≡ Some w → image i ≡ w
+
+abbrev pub Step : ℕ → ℕ → Word → Memory → Memory → Type 0
+Step n a v before after =
+    (a < n) × ((before a ≡ None) ⊎ (before a ≡ Some v)) × (after a ≡ Some v) ×
+    ((i : ℕ) → i < n → i ≢ a → after i ≡ before i)
+
+pub preserved : (n a : ℕ) (v : Word) (before after : Memory) → Step n a v before after →
+    (i : ℕ) → i < n → (w : Word) → before i ≡ Some w → after i ≡ Some w
+preserved n a v before after step i below w known = elim (ℕ_discrete i a) [
+  | no other ↦ step.3 i below other ∙ known
+  | yes same ↦
+    let hit : before a ≡ Some w = sym (ap before same) ∙ known in
+    elim step.1 [
+      | inl fresh ↦ absurd (none-ne-some w (sym fresh ∙ hit))
+      | inr old ↦ ap after same ∙ step.2 ∙ sym old ∙ hit
+    ]
+]
+
+pub forced : (n a : ℕ) (v : Word) (before after : Memory) → Step n a v before after →
+    (image : Image) → Consistent n after image → image a ≡ v
+forced n a v before after step image ok = ok a step.0 v step.2
+
+pub set-iff : (n a : ℕ) (v : Word) (before after : Memory) → Step n a v before after →
+    (image : Image) → Consistent n after image ↔ (Consistent n before image × (image a ≡ v))
+set-iff n a v before after step image = (
+  λ ok. (λ i below w known. ok i below w (preserved n a v before after step i below w known),
+          forced n a v before after step image ok),
+  λ pair i below w known. elim (ℕ_discrete i a) [
+    | no other ↦ pair.0 i below w (sym (step.3 i below other) ∙ known)
+    | yes same ↦ ap image same ∙ pair.1 ∙ some-injective v w (sym (ap after same ∙ step.2) ∙ known)
+  ]
+)
+
+-- Every partial assignment has a total extension. Choosing zero for a free
+-- cell constructs one extension without constraining any other witness.
+abbrev fill : Option Word → Word
+fill None = (0, 0, 0)
+fill (Some v) = v
+
+pub completion : (n : ℕ) (mem : Memory) → (image : Image) × Consistent n mem image
+completion n mem = (λ i. fill (mem i), λ i _ w known. ap fill known)
+
+pub satisfiable : (n a : ℕ) (v : Word) (before after : Memory) → Step n a v before after →
+    (image : Image) × Consistent n before image × (image a ≡ v) × Consistent n after image
+satisfiable n a v before after step =
+  let full = completion n after in
+  let both = (set-iff n a v before after step full.0).0 full.1 in
+  (full.0, both.0, both.1, full.1)
+
+-- A fixed witness cannot agree with two different SET constants at one address.
+pub same-word : (n a : ℕ) (u v : Word) (before left right : Memory) →
+    Step n a u before left → Step n a v before right →
+    (image : Image) → Consistent n left image → Consistent n right image → u ≡ v
+same-word n a u v before left right l r image ok-l ok-r =
+  sym (forced n a u before left l image ok-l) ∙ forced n a v before right r image ok-r
+
+-- A conflicting old word rules out both a successful step and a matching image.
+pub conflict : (n a : ℕ) (old v : Word) (before : Memory) →
+    a < n → before a ≡ Some old → old ≢ v →
+    ((after : Memory) → ¬ Step n a v before after) ×
+    ((image : Image) → Consistent n before image → image a ≢ v)
+conflict n a old v before below known different = (
+  λ after step. different (some-injective old v (sym (preserved n a v before after step a below old known) ∙ step.2)),
+  λ image ok eq. different (sym (ok a below old known) ∙ eq)
+)
+
+-- Cells zero and one are fixed. Cell two starts free, then
+-- accepts the same constant twice.
+abbrev example : Option Word → Memory
+example cell i = cond (eqb i 2) cell (Some (4, 0, 0))
+
+first-write : Step 4 2 (7, 8, 9) (example None) (example (Some (7, 8, 9)))
+first-write = (omega, inl refl, refl, λ i below other. grind)
+
+same-write : Step 4 2 (7, 8, 9) (example (Some (7, 8, 9))) (example (Some (7, 8, 9)))
+same-write = (omega, inr refl, refl, λ _ _ _. refl)
