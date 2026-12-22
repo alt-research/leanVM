@@ -1,0 +1,141 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use bit_xor, refl, ℕ, ◌≡◌, ◌<◌, ◌^◌, ◌%◌, ◌*◌, ◌/◌
+from Rattle.leanisa.types use F192
+from Rattle.leanisa.specs.Arithmetic use base, product
+from Rattle.leanisa.crate.proofs.Arithmetic use
+    valid, mono, linear, term, schoolbook, poly-correct, product-is
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-mul-two-pow,
+    bit_xor-lt-two-pow, test_bit-bit_xor, bit_xor-zero, zero-bit_xor,
+    bit_xor_self, eq_of_test_bit-eq, digit_laws
+from std.Path use ap₂, sym, ◌∙◌
+
+-- Exchange the middle two terms of a sum of four binary polynomials.
+exchange : (a b c d : ℕ) →
+    bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
+exchange a b c d = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+mono-add : (a b i : ℕ) → mono (bit_xor a b) i ≡ bit_xor (mono a i) (mono b i)
+mono-add a b zero = refl
+mono-add a b (suc i) = rw (mono-add a b i, linear (mono a i) (mono b i)) refl
+
+left : (a b c n : ℕ) →
+    schoolbook (bit_xor a b) c n ≡ bit_xor (schoolbook a c n) (schoolbook b c n)
+left a b c zero = refl
+left a b c (suc n) =
+  let split : term (bit_xor a b) c n ≡ bit_xor (term a c n) (term b c n) =
+        grind only (mono-add a b n) in
+  ap₂ bit_xor split (left a b c n) ∙ exchange _ _ _ _
+
+right : (a b c n : ℕ) →
+    schoolbook a (bit_xor b c) n ≡ bit_xor (schoolbook a b n) (schoolbook a c n)
+right a b c zero = refl
+right a b c (suc n) =
+  let split : term a (bit_xor b c) n ≡ bit_xor (term a b n) (term a c n) =
+        grind only (test_bit-bit_xor b c n, bit_xor-zero, zero-bit_xor, bit_xor_self) in
+  ap₂ bit_xor split (right a b c n) ∙ exchange _ _ _ _
+
+pub linear-left : (a b c : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    base (bit_xor a b) c ≡ bit_xor (base a c) (base b c)
+linear-left a b c ha hb =
+  poly-correct _ c 64 (bit_xor-lt-two-pow 64 _ _ ha hb)
+    ∙ left a b c 64 ∙ sym (ap₂ bit_xor (poly-correct a c 64 ha) (poly-correct b c 64 hb))
+
+pub linear-right : (a b c : ℕ) → a < 2 ^ 64 →
+    base a (bit_xor b c) ≡ bit_xor (base a b) (base a c)
+linear-right a b c ha =
+  poly-correct a _ 64 ha ∙ right a b c 64
+    ∙ sym (ap₂ bit_xor (poly-correct a b 64 ha) (poly-correct a c 64 ha))
+
+-- Six products in the order of primitives/src/field/gf2_64x3.rs,
+-- software::mul_unreduced. Parameterized over wide or reduced products.
+abbrev pub six : (ℕ → ℕ → ℕ) → F192 → F192 → F192
+six wide a b =
+  let p0 = wide a.c0 b.c0 in
+  let p1 = wide a.c1 b.c1 in
+  let p2 = wide a.c2 b.c2 in
+  let mixed : ℕ → ℕ → ℕ → ℕ → ℕ = λ i j k l. wide (bit_xor i j) (bit_xor k l) in
+  let e1 = bit_xor (bit_xor (mixed a.c0 a.c1 b.c0 b.c1) p0) p1 in
+  let e2 = bit_xor (bit_xor (bit_xor (mixed a.c0 a.c2 b.c0 b.c2) p0) p1) p2 in
+  let e3 = bit_xor (bit_xor (mixed a.c1 a.c2 b.c1 b.c2) p1) p2 in
+  record { c0 = bit_xor p0 e3; c1 = bit_xor (bit_xor e1 e3) p2; c2 = bit_xor e2 p2 }
+
+abbrev pub karatsuba : F192 → F192 → F192
+karatsuba = six base
+
+cross : (a b c d : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    bit_xor (bit_xor (base (bit_xor a b) (bit_xor c d)) (base a c)) (base b d)
+      ≡ bit_xor (base a d) (base b c)
+cross a b c d ha hb =
+  rw (linear-left a b _ ha hb, linear-right a c d ha, linear-right b c d hb)
+    (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf)
+
+pub karatsuba-correct : (a b : F192) → valid a → karatsuba a b ≡ product a b
+karatsuba-correct a b h =
+  let u = karatsuba a b in
+  let v = product a b in
+  let e1 = cross a.c0 a.c1 b.c0 b.c1 h.0 h.1 in
+  let e3 = cross a.c1 a.c2 b.c1 b.c2 h.1 h.2 in
+  let c0 : u.c0 ≡ v.c0 = rw (product-is, e3) refl in
+  let c1 : u.c1 ≡ v.c1 = rw (product-is, e1, e3) refl in
+  let c2 : u.c2 ≡ v.c2 =
+        rw (product-is, linear-left a.c0 a.c2 _ h.0 h.2, linear-right a.c0 b.c0 b.c2 h.0,
+            linear-right a.c2 b.c0 b.c2 h.2)
+          (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf) in
+  grind only (c0, c1, c2)
+
+-- The two folds in primitives/src/field/gf2_64.rs, reduce, on a
+-- 128-bit carry-less product.
+abbrev pub spill : ℕ → ℕ
+spill h = bit_xor (bit_xor (h / 2 ^ 63) (h / 2 ^ 61)) (h / 2 ^ 60)
+
+abbrev pub shl : ℕ → ℕ → ℕ
+shl n x = x * 2 ^ n % 2 ^ 64
+
+abbrev pub fold : ℕ → ℕ
+fold p =
+  let h = p / 2 ^ 64 in
+  let v = bit_xor h (spill h) in
+  bit_xor (bit_xor (bit_xor (bit_xor (p % 2 ^ 64) v) (shl 1 v)) (shl 3 v)) (shl 4 v)
+
+spill-add : (p q : ℕ) → spill (bit_xor p q) ≡ bit_xor (spill p) (spill q)
+spill-add p q = simp (bit_xor-div-two-pow, exchange)
+
+shl-add : (n p q : ℕ) → shl n (bit_xor p q) ≡ bit_xor (shl n p) (shl n q)
+shl-add n p q = rw (bit_xor-mul-two-pow n p q, bit_xor-mod-two-pow 64 _ _) refl
+
+pub fold-add : (p q : ℕ) → fold (bit_xor p q) ≡ bit_xor (fold p) (fold q)
+fold-add p q =
+  let h = p / 2 ^ 64 in
+  let k = q / 2 ^ 64 in
+  let a = bit_xor h (spill h) in
+  let b = bit_xor k (spill k) in
+  let sub : bit_xor (bit_xor h k) (spill (bit_xor h k)) ≡ bit_xor a b =
+      rw (spill-add h k) (exchange _ _ _ _) in
+  rw (bit_xor-div-two-pow 64 p q, sub, bit_xor-mod-two-pow 64 p q,
+      shl-add 1 a b, shl-add 3 a b, shl-add 4 a b)
+    (rw (exchange (p % 2 ^ 64) (q % 2 ^ 64) a b, exchange _ _ (shl 1 a) (shl 1 b),
+         exchange _ _ (shl 3 a) (shl 3 b), exchange _ _ (shl 4 a) (shl 4 b)) refl)
+
+abbrev pub folded : F192 → F192
+folded a = record { c0 = fold a.c0; c1 = fold a.c1; c2 = fold a.c2 }
+
+-- Separate the precise obligation for the wide primitive from all
+-- subsequent arithmetic. No bit-masked or accelerated kernel is assumed here.
+pub folded-correct : (wide : ℕ → ℕ → ℕ) →
+    ((x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → fold (wide x y) ≡ base x y) →
+    (a b : F192) → valid a → valid b → folded (six wide a b) ≡ product a b
+folded-correct wide conforms a b ha hb =
+  let together = bit_xor-lt-two-pow 64 in
+  let p0 = conforms _ _ ha.0 hb.0 in
+  let p1 = conforms _ _ ha.1 hb.1 in
+  let p2 = conforms _ _ ha.2 hb.2 in
+  let p01 = conforms _ _ (together _ _ ha.0 ha.1) (together _ _ hb.0 hb.1) in
+  let p02 = conforms _ _ (together _ _ ha.0 ha.2) (together _ _ hb.0 hb.2) in
+  let p12 = conforms _ _ (together _ _ ha.1 ha.2) (together _ _ hb.1 hb.2) in
+  let split : folded (six wide a b) ≡ karatsuba a b =
+        simp (fold-add, p0, p1, p2, p01, p02, p12) in
+  split ∙ karatsuba-correct a b ha
+
+pub ruleset impl-F192-2-mul-default_tactic = (auto, karatsuba-correct)

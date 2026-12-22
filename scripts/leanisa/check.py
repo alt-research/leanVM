@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove serial SET, XOR and their composition, then run the checked examples."""
+"""Prove serial SET, XOR, MUL and their compositions, then run the checked examples."""
 
 import argparse
 import hashlib
@@ -30,7 +30,8 @@ def logic_args(root, cache, prefix=""):
 
 
 def proof_files(directory, reject):
-    for name in ("Lib", "Address", "Witness", "Refinement", "Budget", "XorWitness", "Xor", "Access", "Composition"):
+    for name in ("Lib", "Address", "Witness", "Refinement", "Budget", "XorWitness", "Xor", "Access", "Composition",
+                 "Arithmetic", "Karatsuba", "Invariants", "MulWitness", "Mul", "MulBudget", "Solve", "Triple"):
         path = HERE / f"proofs/{name}.antt"
         if reject in STATEMENTS:
             module, start, before, after, _ = STATEMENTS[reject]
@@ -43,7 +44,7 @@ def proof_files(directory, reject):
         yield from ["--antt", f"{name}.antt={path}"]
 
 
-def prove(root, cache, directory, code, reject=None):
+def prove(root, cache, directory, code, reject=None, compare=False):
     directory.mkdir()
     program = directory / "lib.rt"
     program.write_text(code)
@@ -61,7 +62,8 @@ def prove(root, cache, directory, code, reject=None):
     crate = ["--crate-name", "leanisa", *args]
     contracts, theorem, typing = (directory / f"leanisa.{ext}" for ext in ("contracts", "theorem", "typing"))
     subprocess.run([tool, "contracts", "--library-crates", LIBS, *crate, *interfaces,
-                    "--antt", f"Lib.antt={HERE}/specs/Lib.antt", "--output", contracts, program], check=True)
+                    "--antt", f"Lib.antt={HERE}/specs/Lib.antt",
+                    "--antt", f"Arithmetic.antt={HERE}/specs/Arithmetic.antt", "--output", contracts, program], check=True)
     check = [tool, "theorem", *crate, *interfaces, "--contracts", contracts,
              *proof_files(directory, reject), "--output", theorem, program]
     if reject:
@@ -80,15 +82,22 @@ def prove(root, cache, directory, code, reject=None):
     interface = directory / "leanisa.rti"
     subprocess.run([tool, "interface", "--crate-name", "leanisa", *interfaces, "--output", interface,
                     "--codegen-output", directory / "leanisa.rtc", program], check=True)
-    example = directory / "example.theorem"
-    subprocess.run([tool, "theorem", "--crate-name", "example", *args, *interfaces,
-                    "--interface", interface, "--contracts", contracts, "--antt", f"Lib.antt={HERE}/proofs/Example.antt",
-                    "--output", example, HERE / "main.rt"], check=True)
-    exe = directory / "example.verdict"
-    subprocess.run([tool, "verdict", "--crate-name", "example", "--threads", "4",
-                    *logic_args(root, cache, "linux_"), "--output", exe, *libraries, typing, example], check=True)
+    def link(name, driver, *proofs):
+        harness = directory / f"{name}.theorem"
+        subprocess.run([tool, "theorem", "--crate-name", name, *args, *interfaces,
+                        "--interface", interface, "--contracts", contracts, *proofs,
+                        "--output", harness, HERE / driver], check=True)
+        exe = directory / f"{name}.verdict"
+        subprocess.run([tool, "verdict", "--crate-name", name, "--threads", "4",
+                        *logic_args(root, cache, "linux_"), "--output", exe, *libraries, typing, harness], check=True)
+        return exe
+
+    exe = link("example", "main.rt", "--antt", f"Lib.antt={HERE}/proofs/Example.antt")
     subprocess.run([exe], check=True)
-    print(f"SET, XOR and SET + XOR: contracts, theorem, typing, verdict and examples passed ({hashlib.sha256(exe.read_bytes()).hexdigest()})")
+    print(f"SET, XOR, MUL and compositions passed, example verdict SHA-256 {hashlib.sha256(exe.read_bytes()).hexdigest()}")
+    if compare:
+        import compare_arithmetic
+        compare_arithmetic.run(link("field_driver", "field_driver.rs"))
 
 
 # Change one site in a temporary copy. A parser or tool failure is not a pass.
@@ -117,6 +126,14 @@ CONTROLS = [
     ("dispatch-xor_step", "let (vb, rb) = m.read(ab);", "let (vb, rb) = m.read(aa);"),
     ("dispatch-xor_step", "rc,", "rc: rb,"),
     ("dispatch-set_xor", "counts, next, frame, a, b, c, done", "counts, pc, frame, a, b, c, done"),
+    ("kmul_bits", "shifted ^ 0x1b", "shifted ^ 0x19"),
+    ("kinv", "kmul(sq_n(t48, 12), t12)", "kmul(sq_n(t48, 12), t6)"),
+    ("impl-F192-2-mul", "p0 ^ e3", "p1 ^ e3"),
+    ("dispatch-infer", "Fault::BackSolveThroughZero", "Fault::Conflict"),
+    ("dispatch-infer", "vc.mul(vk.inv())", "vc.mul(vk)"),
+    ("dispatch-mul_step", "va.mul(vb)", "va.add(vb)"),
+    ("dispatch-mul_step", "rc,", "rc: rb,"),
+    ("dispatch-set_xor_mul", "counts, next, frame, a, b, c, done", "counts, pc, frame, a, b, c, done"),
 ]
 
 STATEMENTS = {
@@ -125,13 +142,17 @@ STATEMENTS = {
     "xor-iff": ("XorWitness", "pub xor-iff :", "image c ≡ xor (image a) (image b)",
                 "image c ≡ xor (image a) (image a)", "expected type"),
     "supplied-pair": ("Composition", "pub supplied-pair :", "pc + 2", "pc + 1", "expected type"),
+    "set-xor-mul-iff": ("MulWitness", "pub set-xor-mul-iff :", "image c ≡ product (image a) (image b)",
+                        "image c ≡ product (image a) (image a)", "expected type"),
+    "supplied-triple": ("Triple", "pub supplied-triple :", "pc + 3", "pc + 2", "pc + 2 + 1 ≡ pc + 2"),
 }
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rattle", type=Path, required=True, help="root of the Rattle checkout")
     parser.add_argument("--cache", type=Path, help="trusted Bazel output containing bazel/ and library/")
-    parser.add_argument("--rust", action="store_true", help="also run the official executor's regression cases")
+    parser.add_argument("--rust", action="store_true", help="also compare native arithmetic and run the Rust tests")
     args = parser.parse_args()
     root = args.rattle.resolve() / "rattle"
     cache = (args.cache or root / "bazel-bin").resolve()
@@ -141,7 +162,7 @@ def main():
     code = source()
     with tempfile.TemporaryDirectory(prefix="leanisa-") as temp:
         tmp = Path(temp)
-        prove(root, cache, tmp / "official", code)
+        prove(root, cache, tmp / "official", code, compare=args.rust)
         for index, (function, original, altered) in enumerate(CONTROLS):
             mutant = change_function(code, function, original, altered)
             prove(root, cache, tmp / f"control-{index}", mutant, function)

@@ -44,7 +44,9 @@ fn main() -> u8
         return 6;
     }
     if pair() != 0 { return 7; }
-    alias_and_stop()
+    if alias_and_stop() != 0 { return 13; }
+    if triple() != 0 { return 17; }
+    inferred_triple()
 }
 
 // SET supplies the left operand of XOR. The second operand is public.
@@ -101,5 +103,71 @@ fn alias_and_stop() -> u8
     );
     if !matches!(error, Err(leanisa::Fault::Conflict)) { return 15; }
     if visits[2] != 1 || visits[3] != 0 || xors.len() != 1 { return 16; }
+    0
+}
+
+// SET y^2 at cell 2. XOR with 1 into cell 3. The last instruction
+// multiplies the two new values, giving y^2 * (1 + y^2) = y.
+#[total]
+fn triple() -> u8
+    ensures { result ≡ 0 }
+{
+    let zero = F192::new(0, 0, 0);
+    let empty = Cell { word: zero, count: 0, state: State::Unwritten };
+    let mut cells = Vec::new();
+    cells.push(Cell { word: zero, count: 0, state: State::Written });
+    cells.push(Cell { word: F192::new(1, 0, 0), count: 0, state: State::Written });
+    cells.push(empty);
+    cells.push(empty);
+    cells.push(empty);
+    let mut m = Mem { cells, counts: 0, unwritten_reads: Vec::new() };
+    let mut sets = Vec::new();
+    let mut xors = Vec::new();
+    let mut muls = Vec::new();
+    let mut visits = [0u32; 4];
+    let (pc, fp, steps) = leanisa::dispatch::set_xor_mul(
+        &mut m, &mut sets, &mut xors, &mut muls, &mut visits,
+        0, 0, 2, E { c0: 0, c1: 0, c2: 1 }, 2, 1, 3, 2, 3, 4, 0,
+    ).unwrap();
+    if pc != 3 || fp != 0 || steps != 3 { return 17; }
+    if m.cells[4].word != F192::new(0, 1, 0) { return 18; }
+    if !m.unwritten_reads.is_empty() { return 19; }
+    if sets.len() != 1 || xors.len() != 1 || muls.len() != 1 { return 20; }
+    if muls[0].ra != 2 || muls[0].rb != 1 || muls[0].rc != 0 { return 21; }
+    if visits[0] != 1 { return 22; }
+    if visits[1] != 1 { return 23; }
+    if visits[2] != 1 { return 24; }
+    if visits[3] != 0 { return 25; }
+    0
+}
+
+// SET y at 2 and XOR with zero at 0 to make y at 3. The target at 3
+// forces the unknown factor at 4 to be one. Back-fill must precede reads.
+#[total]
+fn inferred_triple() -> u8
+    ensures { result ≡ 0 }
+{
+    let zero = F192::new(0, 0, 0);
+    let empty = Cell { word: zero, count: 0, state: State::Unwritten };
+    let mut cells = Vec::new();
+    cells.push(Cell { word: zero, count: 0, state: State::Written });
+    cells.push(Cell { word: zero, count: 0, state: State::Written });
+    cells.push(empty);
+    cells.push(empty);
+    cells.push(empty);
+    let mut m = Mem { cells, counts: 0, unwritten_reads: Vec::new() };
+    let mut sets = Vec::new();
+    let mut xors = Vec::new();
+    let mut muls = Vec::new();
+    let mut visits = [0u32; 4];
+    let (pc, fp, steps) = leanisa::dispatch::set_xor_mul(
+        &mut m, &mut sets, &mut xors, &mut muls, &mut visits,
+        0, 0, 2, E { c0: 0, c1: 1, c2: 0 }, 2, 0, 3, 2, 4, 3, 0,
+    ).unwrap();
+    if pc != 3 || fp != 0 || steps != 3 { return 26; }
+    if m.cells[4].word != F192::new(1, 0, 0) { return 27; }
+    if !m.unwritten_reads.is_empty() { return 28; }
+    if muls[0].ra != 2 || muls[0].rb != 0 || muls[0].rc != 1 { return 29; }
+    if m.cells[4].count != 1 || m.cells[3].count != 2 { return 30; }
     0
 }

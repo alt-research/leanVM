@@ -1,4 +1,4 @@
-"""Select the serial SET and XOR paths and their callees from the pinned Rust tree."""
+"""Select the serial SET, XOR and MUL paths from the pinned Rust tree."""
 
 from pathlib import Path
 import re
@@ -60,15 +60,43 @@ def source():
     parts["increment"] = unique(executor, r"^        steps \+= 1;$").group()
     parts["xor_fetch"] = parts["fetch"]
     parts["xor_increment"] = parts["increment"]
-    # Specialize the shared Xor/Mul arm at is_xor = true. Keep the
-    # original read order and make the call to F192::add explicit.
+    # Specialize the shared arm twice. Resolve the operators to explicit
+    # method calls, and keep the original order of reads, write and row.
     arm = unique(executor, r"^            Op::Xor .*? => \{[\s\S]*?^            \}$").group()
     address = unique(arm, r"^                let \(aa, ab, ac\) = .*;$").group()
     reads = unique(arm, r"^                let \(va, ra\) =[\s\S]*?^                \};$").group()
     addition = unique(reads, r"if is_xor \{ va \+ vb \} else \{ va \* vb \}").group()
-    emit = unique(arm, r"^                if is_xor \{\n([\s\S]*?)^                \} else \{").group(1)
+    emit = unique(arm, r"^                if is_xor \{\n([\s\S]*?)^                \} else \{\n([\s\S]*?)^                \}$")
     advance = unique(arm, r"^                pc \+= 1;$").group()
-    parts["xor_dispatch"] = "\n".join([address, reads.replace(addition, "va.add(vb)"), emit.rstrip(), advance])
+    parts["xor_dispatch"] = "\n".join([address, reads.replace(addition, "va.add(vb)"), emit[1].rstrip(), advance])
+    infer = unique(arm, r"^                if !is_xor && m.written\(ac\) \{[\s\S]*?^                \}$").group()
+    # Factor this block into a checked helper so its postcondition can be
+    # used independently of the read/read/write phase. Keep the fault kind.
+    parts["infer"] = (infer.replace("!is_xor && ", "")
+                      .replace("fail(Fault::BackSolveThroughZero)", "Fault::BackSolveThroughZero")
+                      .replace("vc * vk.inv()", "vc.mul(vk.inv())"))
+    parts["mul_fetch"] = parts["fetch"]
+    parts["mul_increment"] = parts["increment"]
+    parts["mul_dispatch"] = "\n".join([
+        address, "                infer(m, aa, ab, ac)?;",
+        reads.replace(addition, "va.mul(vb)"), emit[2].rstrip(), advance,
+    ])
+    template = template.replace("@arithmetic@", (HERE / "arithmetic.rt.in").read_text())
+    parts["is_zero"] = body(word, "is_zero", template)
+    parts["frobenius"] = body(word, "frobenius", template)
+    # Use reduced products directly. Karatsuba.antt checks this fold
+    # against the independent cubic and states the wide-product premise.
+    _, portable = word.split("pub mod software {")
+    six = unique(portable, r"^(        let \(p0, p1, p2\) = [\s\S]*?)^        F192Unreduced::from_wide\(\[(.*)\]\)$")
+    parts["karatsuba"] = six[1].replace("clmul(", "kmul(") + f"        F192::new({six[2]})"
+    norm = unique(word, r"^        let m = self.frobenius\(\) \* .*;\n        let norm = self \* m;$").group()
+    parts["norm"] = re.sub(r" = (.*?) \* (.*?);", r" = \1.mul(\2);", norm)
+    # Use the scalar verifier's addition chain instead of the CPU-specific
+    # lookup tables. Keep the same conjugations and norm as the executor.
+    field = (CRATES / "verifier/src/field.rs").read_text()
+    chain = unique(field, r"^        let t1 = self;[\s\S]*?^        sq\(t63, 1\)$").group()
+    chain = chain.replace("let t1 = self;", "let t1 = a;").replace("sq(", "sq_n(")
+    parts["chain"] = re.sub(r" = (sq_n\(.*?\)) \* (t\d+);", r" = kmul(\1, \2);", chain)
     for name, fragment in parts.items():
         marker = f"@{name}@"
         if template.count(marker) != 1:

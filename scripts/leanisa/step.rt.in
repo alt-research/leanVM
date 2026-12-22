@@ -6,7 +6,7 @@ ghost { from native.List use get_elem? as item, set as update };
 @constants@
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Fault { OutOfMemory, Conflict }
+pub enum Fault { OutOfMemory, Conflict, BackSolveThroughZero }
 pub type ExecError = Fault;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +89,23 @@ impl Mem {
         ensures count { result.1 ≡ (specs.cell self.old cell).count }
         ensures memory { self.new ≡ specs.read self.old cell }
 @read@
+
+    // The harness represents a covered prefix. Lookup does not log a read.
+    #[total]
+    fn written(&self, cell: u32) -> bool
+        requires { cell < length self.now.cells }
+        ensures { result ≡ specs.written self.now cell }
+    {
+        self.cells[cell as usize].state == State::Written
+    }
+
+    #[total]
+    fn get(&self, cell: u32) -> F192
+        requires { cell < length self.now.cells }
+        ensures { result ≡ (specs.cell self.now cell).word }
+    {
+        self.cells[cell as usize].word
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,7 +114,7 @@ pub struct Srow {
 }
 
 #[derive(Clone, Copy)]
-enum Table { Set, Xor }
+enum Table { Set, Xor, Mul }
 
 #[derive(Clone, Copy)]
 pub struct Xrow {
@@ -128,6 +145,8 @@ impl F192 {
         ensures { result ≡ specs.sum self rhs }
 @add@
 }
+
+@arithmetic@
 
 #[total]
 pub fn from_scalar(value: verifier::E) -> F192
@@ -211,5 +230,70 @@ pub mod dispatch {
     {
         let (next, frame, done) = step(m, set, counts, pc, fp, o, k, steps)?;
         xor_step(m, xor, counts, next, frame, a, b, c, done)
+    }
+
+    #[total]
+    fn infer(m: &mut Mem, aa: u32, ab: u32, ac: u32) -> Result<(), ExecError>
+        requires { specs.Lookup m.old aa ab ac }
+        ensures { specs.Inferred m.old aa ab ac result m.new }
+    {
+@infer@
+        Ok(())
+    }
+
+    #[total]
+    pub fn mul_step(
+        m: &mut Mem, mul: &mut Vec<Xrow>, bytecode_count: &mut [u32],
+        mut pc: u32, fp: u32, a: u32, b: u32, c: u32, mut steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length bytecode_count.old }
+        requires { length bytecode_count.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits bytecode_count.old pc ≤ steps }
+        requires { specs.MulReady m.old (fp + a) (fp + b) (fp + c) }
+        ensures visits { bytecode_count.new ≡ specs.fetch bytecode_count.old pc }
+        ensures transition {
+            specs.MulStep m.old mul.old pc fp (fp + a) (fp + b) (fp + c) steps
+                (specs.visits bytecode_count.old pc) result m.new mul.new
+        }
+    {
+@mul_fetch@
+@mul_dispatch@
+@mul_increment@
+        Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn set_xor_mul(
+        m: &mut Mem, set: &mut Vec<Srow>, xor: &mut Vec<Xrow>, mul: &mut Vec<Xrow>,
+        counts: &mut [u32], pc: u32, fp: u32, o: u32, k: verifier::E,
+        x: u32, y: u32, z: u32, a: u32, b: u32, c: u32, steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length counts.old }
+        requires { length counts.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits counts.old pc ≤ steps }
+        requires { fp + o < 2 ^ 28 → specs.ready m.old (fp + o) }
+        requires {
+            specs.Continues m.old (fp + o) k →
+              (pc + 1 < length counts.old) × (steps + 1 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 1) ≤ steps) ×
+              specs.XorReady (specs.afterSet m.old (fp + o) k) (fp + x) (fp + y) (fp + z)
+        }
+        requires {
+            specs.PrefixOK m.old (fp + o) k (fp + x) (fp + y) (fp + z) →
+              (pc + 2 < length counts.old) × (steps + 2 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 2) ≤ steps) ×
+              specs.MulReady (specs.afterXor (specs.afterSet m.old (fp + o) k) (fp + x) (fp + y) (fp + z))
+                 (fp + a) (fp + b) (fp + c)
+        }
+        ensures {
+            specs.Triple m.old set.old xor.old mul.old counts.old pc fp o k
+                (fp + x) (fp + y) (fp + z) (fp + a) (fp + b) (fp + c)
+                steps result m.new set.new xor.new mul.new counts.new
+        }
+    {
+        let (next, frame, done) = set_xor(m, set, xor, counts, pc, fp, o, k, x, y, z, steps)?;
+        mul_step(m, mul, counts, next, frame, a, b, c, done)
     }
 }

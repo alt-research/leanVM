@@ -1,0 +1,362 @@
+from native.Nat use pow-suc
+from std.Path use ap, sym, ◌∙◌
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    bit_xor, cond, refl, ℕ, ◌+◌, ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌
+from Rattle.leanisa.types use F192
+from Rattle.leanisa.specs.Arithmetic use
+    zero as Ezero, base_inv, frob, base, bit_step, by_norm, coeffs, inverse, poly, product, squares, times_x
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.Bits use
+    bit_xor-lt-two-pow, bit_and-one, bit_xor-zero, zero-bit_xor, bit_xor_comm, bit_xor_left_comm,
+    bit_xor_cancel_right, bit_xor_self, test_bit, test_bit_def, test_bit-suc, test_bit-bit_xor, eq_of_test_bit-eq, digit_laws
+
+pub initial : (a b : ℕ) → poly a b 0 ≡ 0
+unfolding poly
+initial a b = refl
+
+pub next : (a b n : ℕ) → 0 < n → poly a b n ≡ bit_step a b (poly a (b / 2) (n - 1))
+unfolding poly
+next _ _ zero h = absurd omega
+next a b (suc i) h = grind
+
+pub no-squares : (a : ℕ) → squares a 0 ≡ a
+unfolding squares
+no-squares a = refl
+
+pub more-squares : (a n : ℕ) → 0 < n → squares a n ≡ base (squares a (n - 1)) (squares a (n - 1))
+unfolding squares
+more-squares _ zero h = absurd omega
+more-squares a (suc i) h = grind
+
+pub product-is : (a b : F192) → product a b ≡ coeffs a b
+unfolding product
+product-is _ _ = refl
+
+pub inverse-is : (a : F192) → inverse a ≡ by_norm a
+unfolding inverse
+inverse-is _ = refl
+
+pub ruleset kmul_bits-default_tactic = (auto, initial, next)
+pub ruleset sq_n-default_tactic = (auto, no-squares, more-squares)
+pub ruleset impl-F192-2-inv-default_tactic = (auto, inverse-is)
+
+-- Independently sum selected monomials instead of evaluating by Horner.
+-- Words encode polynomial coefficients least-significant bit first.
+abbrev pub shift : ℕ → ℕ
+shift a = bit_xor (a * 2 % 2 ^ 64) (cond (test_bit a 63) 0x1b 0)
+
+pub shifted : (a : ℕ) → a < 2 ^ 64 → times_x a ≡ shift a
+shifted a bounded = grind (test_bit_def a 63, bit_xor-zero)
+
+pub linear : (u v : ℕ) → shift (bit_xor u v) ≡ bit_xor (shift u) (shift v)
+linear u v = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+pub bounded : (a b n : ℕ) → a < 2 ^ 64 → poly a b n < 2 ^ 64
+bounded a b zero h = grind (initial a b)
+bounded a b (suc n) h =
+  let shape : poly a b (suc n) ≡ bit_step a b (poly a (b / 2) n) = unfold poly in refl in
+  grind (shape, bit_xor-lt-two-pow, bounded a (b / 2) n h)
+
+abbrev pub mono : ℕ → ℕ → ℕ
+mono a zero = a
+mono a (suc i) = shift (mono a i)
+
+abbrev pub term : ℕ → ℕ → ℕ → ℕ
+term a b i = cond (test_bit b i) (mono a i) 0
+
+abbrev pub schoolbook : ℕ → ℕ → ℕ → ℕ
+schoolbook a b zero = 0
+schoolbook a b (suc n) = bit_xor (term a b n) (schoolbook a b n)
+
+pub shift-zero : shift 0 ≡ 0
+unfolding test_bit
+shift-zero = refl
+
+pub shift-term : (a b i : ℕ) → term a b (suc i) ≡ shift (term a (b / 2) i)
+shift-term a b i =
+  grind (test_bit-suc b i, shift-zero)
+
+pub shift-sum : (a b n : ℕ) →
+    schoolbook a b (suc n) ≡ bit_xor (term a b 0) (shift (schoolbook a (b / 2) n))
+shift-sum a b zero = rw shift-zero refl
+shift-sum a b (suc n) =
+  rw (shift-term a b n, shift-sum a b n, linear (term a (b / 2) n) (schoolbook a (b / 2) n))
+     (bit_xor_left_comm _ _ _)
+
+pub poly-correct : (a b n : ℕ) → a < 2 ^ 64 → poly a b n ≡ schoolbook a b n
+poly-correct a b zero h = initial a b
+poly-correct a b (suc n) h =
+  let shape : poly a b (suc n) ≡ bit_step a b (poly a (b / 2) n) = unfold poly in refl in
+  let ih = poly-correct a (b / 2) n h in
+  let moved = shifted (poly a (b / 2) n) (bounded a (b / 2) n h) in
+  grind only (shape, ih, moved, shift-sum a b n, bit_and-one b, zero-bit_xor, bit_xor_comm)
+
+-- Independent cubic form: sum, for j = 0,1,2, a * b[j] shifted by j
+-- powers of y. Multiplying by y wraps c2 onto c0 and c1, since y^3 = y + 1.
+unfoldable pub scalar : ℕ → ℕ → ℕ
+scalar a b = schoolbook a b 64
+
+pub base-correct : (a b : ℕ) → a < 2 ^ 64 → base a b ≡ scalar a b
+unfolding scalar
+base-correct a b h = poly-correct a b 64 h
+
+abbrev pub scale : F192 → ℕ → F192
+scale a t = record { c0 = scalar a.c0 t; c1 = scalar a.c1 t; c2 = scalar a.c2 t }
+
+abbrev pub times_y : F192 → F192
+times_y a = record { c0 = a.c2; c1 = bit_xor a.c0 a.c2; c2 = a.c1 }
+
+abbrev pub plus : F192 → F192 → F192
+plus a b = record { c0 = bit_xor a.c0 b.c0; c1 = bit_xor a.c1 b.c1; c2 = bit_xor a.c2 b.c2 }
+
+abbrev pub cubic : F192 → F192 → F192
+cubic a b = plus (scale a b.c0) (plus (times_y (scale a b.c1)) (times_y (times_y (scale a b.c2))))
+
+pub product-correct : (a b : F192) →
+    a.c0 < 2 ^ 64 → a.c1 < 2 ^ 64 → a.c2 < 2 ^ 64 → product a b ≡ cubic a b
+product-correct a b lo mid hi =
+  let w = product a b in
+  let v = cubic a b in
+  let c0 : w.c0 ≡ v.c0 = eq_of_test_bit-eq _ _ λ i.
+       simp (product-is, base-correct a.c0 b.c0 lo, base-correct a.c1 b.c2 mid, base-correct a.c2 b.c1 hi,
+             test_bit-bit_xor) grind_qf in
+  let c1 : w.c1 ≡ v.c1 = eq_of_test_bit-eq _ _ λ i.
+       simp (product-is, base-correct a.c0 b.c1 lo, base-correct a.c1 b.c0 mid, base-correct a.c1 b.c2 mid,
+             base-correct a.c2 b.c1 hi, base-correct a.c2 b.c2 hi, test_bit-bit_xor) grind_qf in
+  let c2 : w.c2 ≡ v.c2 = eq_of_test_bit-eq _ _ λ i.
+       simp (product-is, base-correct a.c0 b.c2 lo, base-correct a.c1 b.c1 mid, base-correct a.c2 b.c0 hi,
+             base-correct a.c2 b.c2 hi, test_bit-bit_xor) grind_qf in
+  grind only (c0, c1, c2)
+
+-- The first independent vector from crates/verifier/src/field.rs (E_VECTORS).
+abbrev example : F192
+example = record { c0 = 0x950e87d7f5606615; c1 = 0x2c61275c9e6b6cf8; c2 = 0x1f00bca0042db923 }
+
+product-vector : product example
+    (record { c0 = 0x6dbca290a9eab706; c1 = 0x4c10a4fe30cffdda; c2 = 0xf26fff4cc4fd394d })
+    ≡ (record { c0 = 0x888a0fc35abaf5f6; c1 = 0x68a84cbc132b0649; c2 = 0x9fdeaf613003cabe })
+unfolding product poly
+product-vector = refl
+
+-- Exercise the entire inverse chain with a nontrivial element.
+inverse-vector : product example (inverse example) ≡ record { c0 = 1; c1 = 0; c2 = 0 }
+unfolding poly squares product inverse
+inverse-vector = refl
+
+-- Algebraic statements used only for the conditional inverse and cancellation
+-- theorems. The Rattle contracts above do not import any field law.
+abbrev pub valid : F192 → Type 0
+valid a = (a.c0 < 2 ^ 64) × (a.c1 < 2 ^ 64) × (a.c2 < 2 ^ 64)
+
+abbrev pub embed : ℕ → F192
+embed t = record { c0 = t; c1 = 0; c2 = 0 }
+
+pub valid-embed : (n : ℕ) → n < 2 ^ 64 → valid (embed n)
+valid-embed n ok = (ok, omega, omega)
+
+pub valid-frob : (a : F192) → valid a → valid (frob a)
+valid-frob a ok = (ok.0, ok.2, bit_xor-lt-two-pow 64 _ _ ok.1 ok.2)
+
+pub valid-product : (a b : F192) → valid a → valid (product a b)
+valid-product a b ok =
+  let b0 = bounded a.c0 b.c0 64 ok.0 in
+  let b1 = bounded a.c1 b.c1 64 ok.1 in
+  let b2 = bounded a.c2 b.c2 64 ok.2 in
+  grind (product-is a b, bit_xor-lt-two-pow,
+      bounded a.c0 b.c1 64 ok.0, bounded a.c0 b.c2 64 ok.0,
+      bounded a.c1 b.c0 64 ok.1, bounded a.c1 b.c2 64 ok.1,
+      bounded a.c2 b.c0 64 ok.2, bounded a.c2 b.c1 64 ok.2)
+
+pub poly-zero : (a n : ℕ) → poly a 0 n ≡ 0
+unfolding poly
+poly-zero a zero = refl
+poly-zero a (suc i) = rw (poly-zero a i) refl
+
+pub zero-poly : (a n : ℕ) → poly 0 a n ≡ 0
+unfolding poly
+zero-poly a zero = refl
+zero-poly a (suc i) = rw (zero-poly (a / 2) i) grind
+
+pub base-one : (a : ℕ) → base a 1 ≡ a
+unfolding poly
+base-one a = rw (poly-zero a 63) (zero-bit_xor a)
+
+pub scalar-product : (a : F192) (n : ℕ) → product a (embed n) ≡
+    record { c0 = base a.c0 n; c1 = base a.c1 n; c2 = base a.c2 n }
+scalar-product a n = simp (product-is, poly-zero, zero-bit_xor, bit_xor-zero)
+
+pub embedding : (a b : ℕ) → product (embed a) (embed b) ≡ embed (base a b)
+embedding a b = rw (scalar-product (embed a) b, zero-poly b 64) refl
+
+pub unit-right : (a : F192) → product a (embed 1) ≡ a
+unit-right a = simp (scalar-product, base-one)
+
+unfoldable pub power : ℕ → ℕ → ℕ
+power a zero = 1
+power a (suc n) = base (power a n) a
+
+pub record Laws : Type 0 where
+  pub assoc : (a b c : F192) → valid a → valid b → valid c →
+      product (product a b) c ≡ product a (product b c)
+  pub comm : (a b : F192) → valid a → valid b → product a b ≡ product b a
+  pub nonzero : (a b : F192) → valid a → valid b → a ≢ Ezero → b ≢ Ezero → product a b ≢ Ezero
+  pub conjugate : (a b : F192) → valid a → valid b →
+      frob (product a b) ≡ product (frob a) (frob b)
+  pub fermat : (a : ℕ) → a < 2 ^ 64 → a ≢ 0 → power a (2 ^ 64 - 1) ≡ 1
+
+pub base-valid : (a b : ℕ) → a < 2 ^ 64 → base a b < 2 ^ 64
+base-valid a b h = bounded a b 64 h
+
+pub power-valid : (a n : ℕ) → power a n < 2 ^ 64
+unfolding power
+power-valid a zero = omega
+power-valid a (suc n) = base-valid _ a (power-valid a n)
+
+pub succ-power : (a n : ℕ) → base (power a n) a ≡ power a (suc n)
+unfolding power
+succ-power _ _ = refl
+
+mod _ (laws : Laws) where
+  pub base-assoc : (a b c : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 →
+      base (base a b) c ≡ base a (base b c)
+  base-assoc a b c x y z =
+    let law = laws.assoc _ _ _ (valid-embed a x) (valid-embed b y) (valid-embed c z) in
+    let proof : embed (base (base a b) c) ≡ embed (base a (base b c)) =
+      rw (embedding a b, embedding b c, embedding (base a b) c, embedding a (base b c)) at law in
+    ap (λ t. t.c0) proof
+
+  pub power-one : (a : ℕ) → a < 2 ^ 64 → a ≡ power a 1
+  power-one a bound =
+    let flip = laws.comm (embed a) (embed 1) (valid-embed a bound) (valid-embed 1 omega) in
+    let unit : embed a ≡ embed (base 1 a) = sym (unit-right (embed a)) ∙ flip ∙ embedding 1 a in
+    let degree : power a 1 ≡ base 1 a = unfold power in refl in
+    ap (λ t. t.c0) unit ∙ sym degree
+
+  pub power-add : (a i j : ℕ) → a < 2 ^ 64 → base (power a i) (power a j) ≡ power a (i + j)
+  power-add a i zero h =
+    let z : power a 0 ≡ 1 = unfold power in refl in
+    rw z (base-one (power a i) ∙ ap (power a) omega)
+  power-add a i (suc j) h =
+    rw (← succ-power a j, ← base-assoc _ _ _ (power-valid a i) (power-valid a j) h,
+        power-add a i j h, succ-power a (i + j)) (ap (power a) omega)
+
+  pub power-squares : (a t n : ℕ) → a < 2 ^ 64 → squares (power a t) n ≡ power a (t * 2 ^ n)
+  power-squares a t zero h = no-squares (power a t) ∙ ap (power a) omega
+  power-squares a t (suc n) h =
+    let z = power a t in
+    let old = squares z n in
+    let shape : squares z (suc n) ≡ base old old = unfold squares in refl in
+    let done = power-squares a t n h in
+    let add : t * 2 ^ n + t * 2 ^ n ≡ t * 2 ^ suc n = grind pow-suc in
+    rw (shape, done, power-add a (t * 2 ^ n) (t * 2 ^ n) h, add) refl
+
+  pub ladder : (a n i j u v : ℕ) → a < 2 ^ 64 → u ≡ power a i → v ≡ power a j →
+      base (squares u n) v ≡ power a (i * 2 ^ n + j)
+  ladder a n i j u v h x y = rw (x, y, power-squares a i n h, power-add a (i * 2 ^ n) j h) refl
+
+  pub chain : (a : ℕ) → a < 2 ^ 64 → base_inv a ≡ power a (2 ^ 64 - 2)
+  chain a h =
+    let t1 = power-one a h in
+    let t2 = ladder a 1 1 1 _ _ h t1 t1 in
+    let t3 = ladder a 1 3 1 _ _ h t2 t1 in
+    let t6 = ladder a 3 7 7 _ _ h t3 t3 in
+    let t12 = ladder a 6 (2 ^ 6 - 1) (2 ^ 6 - 1) _ _ h t6 t6 in
+    let t24 = ladder a 12 (2 ^ 12 - 1) (2 ^ 12 - 1) _ _ h t12 t12 in
+    let t48 = ladder a 24 (2 ^ 24 - 1) (2 ^ 24 - 1) _ _ h t24 t24 in
+    let t60 = ladder a 12 (2 ^ 48 - 1) (2 ^ 12 - 1) _ _ h t48 t12 in
+    let t63 = ladder a 3 (2 ^ 60 - 1) 7 _ _ h t60 t3 in
+    ap (λ z. squares z 1) t63 ∙ power-squares a (2 ^ 63 - 1) 1 h
+
+  pub inverts-base : (a : ℕ) → a < 2 ^ 64 → a ≢ 0 → base (base_inv a) a ≡ 1
+  inverts-base a bound nz =
+    rw (chain a bound, succ-power a (2 ^ 64 - 2)) (laws.fermat a bound nz)
+
+pub frob-cycle : (a : F192) → frob (frob (frob a)) ≡ a
+frob-cycle a =
+  let flip : bit_xor a.c2 (bit_xor a.c1 a.c2) ≡ a.c1 = grind (bit_xor_cancel_right, bit_xor_comm) in
+  grind only (flip, bit_xor_cancel_right a.c1 a.c2, bit_xor_cancel_right a.c2 a.c1, bit_xor_comm)
+
+pub frob-nonzero : (a : F192) → a ≢ Ezero → frob a ≢ Ezero
+frob-nonzero a h e = h (sym (frob-cycle a) ∙ ap (λ v. frob (frob v)) e)
+
+pub fixed-in-base : (a : F192) → frob a ≡ a → a ≡ embed a.c0
+fixed-in-base a h = grind (bit_xor_self a.c2)
+
+abbrev pub pair : F192 → F192
+pair a = product (frob a) (frob (frob a))
+
+abbrev pub norm : F192 → F192
+norm a = product a (pair a)
+
+mod _ (laws : Laws) where
+
+  pub norm-in-base : (a : F192) → valid a → norm a ≡ embed (norm a).c0
+  norm-in-base a h =
+    let b = frob a in
+    let c = frob b in
+    let hb = valid-frob a h in
+    let hc = valid-frob b hb in
+    let hp = valid-product b c hb in
+    let conj : frob (pair a) ≡ product c a =
+      laws.conjugate b c hb hc ∙ ap (product c) (frob-cycle a) in
+    fixed-in-base (norm a) (
+      laws.conjugate a (pair a) h hp ∙ ap (product b) conj
+        ∙ sym (laws.assoc b c a hb hc h) ∙ laws.comm (pair a) a hp h)
+
+  pub norm-nonzero : (a : F192) → valid a → a ≢ Ezero → (norm a).c0 ≢ 0
+  norm-nonzero a h nz =
+    let b = frob a in
+    let c = frob b in
+    let hb = valid-frob a h in
+    let nb = frob-nonzero a nz in
+    let np = laws.nonzero b c hb (valid-frob b hb) nb (frob-nonzero b nb) in
+    let nn = laws.nonzero a (pair a) h (valid-product b c hb) nz np in
+    λ eq. nn (norm-in-base a h ∙ ap embed eq)
+
+  pub inverse-valid : (a : F192) → valid a → valid (inverse a)
+  inverse-valid a h =
+    let p = pair a in
+    let k = base_inv (norm a).c0 in
+    let hp = valid-product (frob a) (frob (frob a)) (valid-frob a h) in
+    let fact : inverse a ≡ product p (embed k) = inverse-is a ∙ sym (scalar-product p k) in
+    rw fact (valid-product p (embed k) hp)
+
+  pub inverse-correct : (a : F192) → valid a → a ≢ Ezero → product a (inverse a) ≡ embed 1
+  inverse-correct a h nz =
+    let p = pair a in
+    let t = (norm a).c0 in
+    let k = base_inv t in
+    let hp = valid-product (frob a) (frob (frob a)) (valid-frob a h) in
+    let hn = valid-product a p h in
+    let hk : k < 2 ^ 64 = rw (chain laws t hn.0) (power-valid t (2 ^ 64 - 2)) in
+    let inv : inverse a ≡ product p (embed k) = inverse-is a ∙ sym (scalar-product p k) in
+    ap (product a) inv ∙ sym (laws.assoc a p (embed k) h hp (valid-embed k hk))
+      ∙ laws.comm (norm a) (embed k) hn (valid-embed k hk)
+      ∙ ap (product (embed k)) (norm-in-base a h) ∙ embedding k t
+      ∙ ap embed (inverts-base laws t hn.0 (norm-nonzero a h nz))
+
+  -- For the two operand orders used by the missing-input branch.
+  pub solve-right : (v k : F192) → valid v → valid k → k ≢ Ezero →
+      product (product v (inverse k)) k ≡ v
+  solve-right v k hv hk nk =
+    let hi = inverse-valid k hk in
+    let unit = laws.comm (inverse k) k hi hk ∙ inverse-correct k hk nk in
+    laws.assoc v (inverse k) k hv hi hk ∙ ap (product v) unit ∙ unit-right v
+
+  pub solve-left : (v k : F192) → valid v → valid k → k ≢ Ezero →
+      product k (product v (inverse k)) ≡ v
+  solve-left v k hv hk nk = laws.comm k (product v (inverse k)) hk (valid-product v (inverse k) hv)
+      ∙ solve-right v k hv hk nk
+
+  pub unique-right : (v k x : F192) → valid x → valid k → k ≢ Ezero → product x k ≡ v →
+      x ≡ product v (inverse k)
+  unique-right v k x hx hk nk result =
+    sym (unit-right x) ∙ ap (product x) (sym (inverse-correct k hk nk))
+      ∙ sym (laws.assoc x k (inverse k) hx hk (inverse-valid k hk))
+      ∙ ap (λ w. product w (inverse k)) result
+
+  pub unique-left : (v k x : F192) → valid x → valid k → k ≢ Ezero → product k x ≡ v →
+      x ≡ product v (inverse k)
+  unique-left v k x hx hk nk result =
+    unique-right v k x hx hk nk (laws.comm x k hx hk ∙ result)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the SET and XOR tests inside a temporary copy of the official execution module."""
+"""Run the leanISA tests inside a temporary copy of the official execution module."""
 
 import os
 from pathlib import Path
@@ -34,7 +34,7 @@ def main():
         result.check_returncode()
         count = tests.count("#[test]")
         if not count or f"test result: ok. {count} passed;" not in result.stdout:
-            raise SystemExit("The Rust test harness did not run every SET and XOR test")
+            raise SystemExit("The Rust test harness did not run every leanISA test")
 
 
 if __name__ == "__main__":

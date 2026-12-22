@@ -17,6 +17,10 @@ mod leanisa_regression {
         Op::Xor { a, b, c }
     }
 
+    fn mul(a: u32, b: u32, c: u32) -> Op {
+        Op::Mul { a, b, c }
+    }
+
     fn program(mut code: Vec<Op>) -> Program {
         // In the main frame the last slot halts before its instruction runs.
         code.push(set(0, K));
@@ -286,6 +290,191 @@ mod leanisa_regression {
         assert_eq!(cell_at(1, bad), Err(Fault::OutOfMemory));
         for op in [xor(bad, 0, 6), xor(5, bad, 6), xor(5, 0, bad)] {
             let err = in_other_frame(op).err().expect("outside memory");
+            assert_eq!((err.pc, err.fault), (5, Fault::OutOfMemory));
+        }
+    }
+
+    // Schoolbook convolution over the two polynomials in the leanISA specification.
+    fn product(a: F192, b: F192) -> F192 {
+        let mut p = [0u64; 5];
+        for (i, x) in a.to_limbs().into_iter().enumerate() {
+            for (j, mut y) in b.to_limbs().into_iter().enumerate() {
+                let mut term = x;
+                while y != 0 {
+                    if y & 1 != 0 {
+                        p[i + j] ^= term;
+                    }
+                    // x^64 = x^4 + x^3 + x + 1.
+                    term = (term << 1) ^ if term >> 63 == 1 { 0x1b } else { 0 };
+                    y >>= 1;
+                }
+            }
+        }
+        // y^3 = 1 + y and y^4 = y + y^2.
+        F192::new(p[0] ^ p[3], p[1] ^ p[3] ^ p[4], p[2] ^ p[4])
+    }
+
+    #[test]
+    fn native_product_and_inverse_match_polynomial_arithmetic() {
+        for (a, b, expected) in [
+            ([1 << 63, 0, 0], [2, 0, 0], [0x1b, 0, 0]),
+            ([0, 1, 0], [0, 0, 1], [1, 1, 0]),
+            ([0, 0, 1], [0, 0, 1], [0, 1, 1]),
+        ] {
+            let e = run(vec![set(2, a), set(3, b), mul(2, 3, 4)]).unwrap();
+            assert_eq!(e.mem.word(4).to_limbs(), expected);
+            assert_eq!(product(F192::from_limbs(a), F192::from_limbs(b)).to_limbs(), expected);
+        }
+        assert_eq!(F192::ZERO.inv(), F192::ZERO);
+        for bit in 0..192 {
+            let mut basis = [0; 3];
+            basis[bit / 64] = 1 << (bit % 64);
+            let b = F192::from_limbs(basis);
+            assert_eq!(WORD * b, product(WORD, b));
+            let x = WORD + b;
+            assert_eq!(product(x, x.inv()), F192::ONE);
+        }
+    }
+
+    #[test]
+    fn mul_counts_aliases_in_read_read_write_order() {
+        let other = F192::new(0x1234, 7, u64::MAX);
+        for ([a, b, c], expected, counts) in [
+            ([2, 3, 4], product(WORD, other), [1, 1, 0]),
+            ([2, 2, 4], product(WORD, WORD), [1, 2, 0]),
+            ([2, 1, 2], WORD, [1, 0, 2]),
+            ([1, 2, 2], WORD, [0, 1, 2]),
+            ([1, 1, 1], F192::ONE, [0, 1, 2]),
+        ] {
+            let e = run(vec![set(2, K), set(3, other.to_limbs()), mul(a, b, c)]).unwrap();
+            assert_eq!(e.rows(), [0, 1, 2, 0, 0, 0]);
+            assert!(e.unconstrained_reads.is_empty());
+            let row = e.trace.mul.get(0);
+            assert_eq!([row.ra, row.rb, row.rc], counts);
+            assert_eq!(e.mem.word(c as usize), expected);
+            assert_eq!(e.mem.cell(c as usize).count, counts[2] + 1);
+        }
+    }
+
+    #[test]
+    fn set_xor_mul_carries_both_words_and_their_counts() {
+        let p = program(vec![set(2, K), xor(2, 1, 3), mul(3, 2, 4)]);
+        let e = execute(&p, &[], INPUT).unwrap();
+        let sum = F192::new(K[0] ^ 1, K[1], K[2]);
+        assert_eq!(e.cycles, 3);
+        assert_eq!(e.rows(), [1, 1, 1, 0, 0, 0]);
+        assert_eq!(e.trace.bytecode_count, [1, 1, 1, 0]);
+        assert_eq!(
+            [e.mem.word(2), e.mem.word(3), e.mem.word(4)],
+            [WORD, sum, product(sum, WORD)]
+        );
+        let row = e.trace.mul.get(0);
+        assert_eq!((row.pc, row.fp, row.bytecode_read), (2, 0, 0));
+        assert_eq!([row.ra, row.rb, row.rc], [1, 2, 0]);
+        assert!(e.unconstrained_reads.is_empty());
+        let (proof, _) = prove(&p, &[], INPUT, crate::pcs::TEST_LOG_INV_RATE).unwrap();
+        verify(&p, &INPUT, &proof).unwrap();
+    }
+
+    #[test]
+    fn set_xor_mul_infers_either_factor_before_counted_reads() {
+        for ([a, b, c], counts) in [
+            ([3, 4, 2], [1, 0, 2]),
+            ([4, 3, 2], [0, 1, 2]),
+            ([3, 4, 3], [1, 0, 2]),
+            ([4, 3, 0], [0, 1, 0]),
+        ] {
+            let p = program(vec![set(2, K), xor(2, 1, 3), mul(a, b, c)]);
+            let e = execute(&p, &[], INPUT).unwrap();
+            let row = e.trace.mul.get(0);
+            assert_eq!([row.ra, row.rb, row.rc], counts);
+            assert_eq!((e.mem.cell(4).state, e.mem.cell(4).count), (State::Written, 1));
+            assert_eq!(product(e.mem.word(3), e.mem.word(4)), e.mem.word(c as usize));
+            assert!(e.unconstrained_reads.is_empty());
+            let (proof, _) = prove(&p, &[], INPUT, crate::pcs::TEST_LOG_INV_RATE).unwrap();
+            verify(&p, &INPUT, &proof).unwrap();
+        }
+    }
+
+    #[test]
+    fn mul_inference_keeps_the_xor_diagnostic() {
+        let p = program(vec![set(2, K), xor(2, 3, 2), mul(2, 4, 2)]);
+        let e = execute(&p, &[], INPUT).unwrap();
+        assert_eq!(e.mem.word(4), F192::ONE);
+        assert_eq!(e.unconstrained_reads, [3]);
+        let err = prove(&p, &[], INPUT, crate::pcs::TEST_LOG_INV_RATE).err();
+        assert_eq!(err, Some(ProveError::UnconstrainedReads(vec![3])));
+    }
+
+    #[test]
+    fn mul_refuses_to_infer_through_zero() {
+        for c in [0, 1] {
+            for op in [mul(0, 2, c), mul(2, 0, c)] {
+                let err = run(vec![op]).err().unwrap();
+                assert_eq!((err.pc, err.fault), (0, Fault::BackSolveThroughZero));
+            }
+        }
+    }
+
+    #[test]
+    fn mul_logs_unsolved_sources_and_proving_refuses_them() {
+        for ([a, b, c], fresh) in [
+            ([2, 3, 4], vec![2, 3]),
+            ([2, 3, 0], vec![2, 3]),
+            ([2, 2, 2], vec![2]),
+            ([1, 3, 4], vec![3]),
+            ([2, 1, 2], vec![2]),
+        ] {
+            let p = program(vec![mul(a, b, c)]);
+            let e = execute(&p, &[], INPUT).unwrap();
+            assert_eq!(e.unconstrained_reads, fresh);
+            assert_eq!(e.mem.word(c as usize), F192::ZERO);
+            let err = prove(&p, &[], INPUT, crate::pcs::TEST_LOG_INV_RATE).err();
+            assert_eq!(err, Some(ProveError::UnconstrainedReads(fresh)));
+        }
+        let err = run(vec![mul(2, 3, 1)]).err().unwrap();
+        assert!(matches!(err.fault, Fault::Conflict { cell: 1, .. }));
+    }
+
+    #[test]
+    fn set_xor_mul_shares_one_cell_and_stops_on_the_first_error() {
+        let e = run(vec![set(2, [0; 3]), xor(2, 2, 2), mul(2, 2, 2)]).unwrap();
+        let row = e.trace.mul.get(0);
+        assert_eq!([row.ra, row.rb, row.rc], [4, 5, 6]);
+        assert_eq!(e.mem.cell(2).count, 7);
+        let bad = mul(MAX_CELLS, 0, 0);
+        for (pc, code) in [
+            (0, vec![set(0, K), xor(2, 1, 3), bad]),
+            (1, vec![set(2, K), xor(2, 2, 2), bad]),
+            (2, vec![set(2, K), xor(2, 0, 2), mul(2, 2, 2)]),
+        ] {
+            let err = run(code).err().unwrap();
+            assert_eq!(err.pc, pc);
+            assert!(matches!(err.fault, Fault::Conflict { .. }));
+        }
+    }
+
+    #[test]
+    fn set_xor_mul_checks_each_frame_relative_address() {
+        // Public input cell zero holds the entry PC. Return to the last slot in main's frame.
+        let p = program(vec![
+            set(2, [isa::g_pow(1), 0, 0]),
+            set(3, [isa::g_pow(7), 0, 0]),
+            Op::Jump { oc: 1, od: 0, of: 2 },
+            set(5, K),
+            xor(5, 0, 6),
+            mul(6, 5, 4),
+            Op::Jump { oc: 0, od: 2, of: 0 },
+        ]);
+        let input = [F192::new(isa::g_pow(3), 0, 0), F192::ONE];
+        let e = execute(&p, &[], input).unwrap();
+        let row = e.trace.mul.get(0);
+        assert_eq!((row.pc, row.fp, row.ra, row.rb, row.rc), (5, 1, 1, 2, 0));
+        assert_eq!(e.mem.word(5), product(F192::new(K[0] ^ 1, K[1], K[2]), WORD));
+        assert_eq!(e.mem.cell(4), Cell::UNWRITTEN);
+        let bad = MAX_CELLS - 1;
+        for op in [mul(bad, 0, 6), mul(5, bad, 6), mul(5, 0, bad)] {
+            let err = in_other_frame(op).err().unwrap();
             assert_eq!((err.pc, err.fault), (5, Fault::OutOfMemory));
         }
     }

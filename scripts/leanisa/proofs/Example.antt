@@ -1,4 +1,22 @@
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set, at_set_same, at_set_other
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from native.List use elements, set-set
-pub ruleset default_tactic = (with_elements, elements, set-set, at_set, at_set_same, at_set_other)
+from RattleGenerated.Prelude use refl, ◌≡◌
+from Rattle.leanisa.specs.Arithmetic use product, poly, inverse, squares
+
+pub folded : product (record { c0 = 0; c1 = 0; c2 = 1 }) (record { c0 = 1; c1 = 0; c2 = 1 }) ≡
+    record { c0 = 0; c1 = 1; c2 = 0 }
+unfolding product poly
+folded = refl
+
+pub quotient : product (record { c0 = 0; c1 = 1; c2 = 0 }) (inverse (record { c0 = 0; c1 = 1; c2 = 0 })) ≡
+    record { c0 = 1; c1 = 0; c2 = 0 }
+unfolding product poly squares inverse
+quotient = refl
+
+pub recheck : product (record { c0 = 0; c1 = 1; c2 = 0 }) (record { c0 = 1; c1 = 0; c2 = 0 }) ≡
+    record { c0 = 0; c1 = 1; c2 = 0 }
+unfolding product poly
+recheck = refl
+
+pub ruleset default_tactic = (with_elements, elements, set-set, at_set, at_set_same, at_set_other, folded, quotient, recheck)

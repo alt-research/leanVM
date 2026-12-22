@@ -1,3 +1,8 @@
+pub mod Arithmetic
+pub from Rattle.leanisa.specs.Arithmetic use product, inverse, zero, frob, base, base_inv, poly, squares
+from RattleGenerated.Prelude use cond, not, ◌&&◌
+from std.Bool use beq
+from Rattle.leanisa.types use BackSolveThroughZero
 from RattleGenerated.Prelude use
     Bool, Err, List, Ok, Result, [], bit_xor, false, length, max, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌∷◌,
     ◌≡◌, ◌≢◌, ◌≥◌, ◌⊎◌
@@ -141,3 +146,88 @@ Pair m sr xr log pc fp o k a b c steps r post sr' xr' log' =
     (setStep (Ok (pc + 1, fp, steps + 1)) mid sr' ×
         XorStep mid xr (pc + 1) fp a b c (steps + 1) (visits once (pc + 1)) r post xr' ×
         (log' ≡ fetch once (pc + 1)))
+
+-- Inference is allowed only for a known result and exactly one known
+-- source. The pre-write fixes the missing source without a counter bump.
+abbrev pub written : Mem → ℕ → Bool
+written m i = elim (cell m i).state [ Written ↦ true | Unwritten ↦ false | Linked ↦ false ]
+
+abbrev pub solve : Mem → ℕ → ℕ → ℕ → Bool
+solve m a b c = written m c && not (beq (written m a) (written m b))
+
+abbrev pub missing : Mem → ℕ → ℕ → ℕ
+missing m a b = cond (written m a) b a
+
+abbrev pub knownWord : Mem → ℕ → ℕ → F192
+knownWord m a b = (cell m (cond (written m a) a b)).word
+
+abbrev pub quotient : Mem → ℕ → ℕ → ℕ → F192
+quotient m a b c = product (cell m c).word (inverse (knownWord m a b))
+
+abbrev pub blocked : Mem → ℕ → ℕ → ℕ → Type 0
+blocked m a b c = (solve m a b c ≡ true) × (knownWord m a b ≡ zero)
+
+-- The hypothetical input to the two reads. Used only when inference
+-- succeeds. In particular, a zero divisor returns before any write.
+abbrev pub recovered : Mem → ℕ → ℕ → ℕ → Mem
+recovered m a b c =
+    cond (solve m a b c) (filled m (missing m a b) (quotient m a b c)) m
+
+abbrev pub Lookup : Mem → ℕ → ℕ → ℕ → Type 0
+Lookup m a b c = ready m a × ready m b × ready m c
+
+abbrev pub Inferred : Mem → ℕ → ℕ → ℕ → Result ⊤ Fault → Mem → Type 0
+Inferred m a b c r post =
+    (blocked m a b c × (r ≡ Err BackSolveThroughZero) × (post ≡ m)) ⊎
+    ((¬ blocked m a b c) × (r ≡ Ok tt) × (post ≡ recovered m a b c))
+
+abbrev pub MulReady : Mem → ℕ → ℕ → ℕ → Type 0
+MulReady m a b c = Legal a b c →
+    Lookup m a b c × ((¬ blocked m a b c) → XorReady (recovered m a b c) a b c)
+
+abbrev pub mulOutput : Mem → ℕ → ℕ → F192
+mulOutput start a b = product (cell start a).word (cell (read start a) b).word
+
+abbrev pub MulStep : Mem → List Xrow → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ →
+    Result (ℕ × ℕ × ℕ) Fault → Mem → List Xrow → Type 0
+MulStep m rows pc fp a b c steps seen r post rows' =
+    let start = recovered m a b c in
+    let first = read start a in
+    let both = read first b in
+    let v = mulOutput start a b in
+    let target = cell both c in
+    let entry : Xrow = record {
+        pc = pc; fp = fp; ra = (cell start a).count; rb = (cell first b).count;
+        rc = target.count; bytecode_read = seen
+    } in
+    ((¬ Legal a b c) × (r ≡ Err OutOfMemory) × (post ≡ m) × (rows' ≡ rows)) ⊎
+    (Legal a b c × blocked m a b c × (r ≡ Err BackSolveThroughZero) × (post ≡ m) × (rows' ≡ rows)) ⊎
+    (Legal a b c × (¬ blocked m a b c) × bad target v ×
+        (r ≡ Err Conflict) × (post ≡ both) × (rows' ≡ rows)) ⊎
+    (Legal a b c × (¬ blocked m a b c) × can_set target v ×
+        (r ≡ Ok (pc + 1, fp, steps + 1)) × (post ≡ counted (filled both c v) c) × (rows' ≡ rows ++ [ entry ]))
+
+abbrev pub afterXor : Mem → ℕ → ℕ → ℕ → Mem
+afterXor m a b c =
+    let both = read (read m a) b in
+    counted (filled both c (output m a b)) c
+
+abbrev pub PrefixOK : Mem → ℕ → verifier-E → ℕ → ℕ → ℕ → Type 0
+PrefixOK m d k x y z =
+    let mid = afterSet m d k in
+    Continues m d k × Legal x y z × can_set (cell (read (read mid x) y) z) (output mid x y)
+
+-- A failing prefix returns exactly its own local state. A successful
+-- prefix supplies both the memory and the visit array of the third step.
+abbrev pub Triple : Mem → List Srow → List Xrow → List Xrow → List ℕ → ℕ → ℕ → ℕ → verifier-E →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Result (ℕ × ℕ × ℕ) Fault →
+    Mem → List Srow → List Xrow → List Xrow → List ℕ → Type 0
+Triple m sr xr mr log pc fp o k x y z a b c steps r post sr' xr' mr' log' =
+    let start = afterXor (afterSet m (fp + o) k) x y z in
+    let twice = fetch (fetch log pc) (pc + 1) in
+    let prefix = Pair m sr xr log pc fp o k x y z steps in
+    (((r ≡ Err OutOfMemory) ⊎ (r ≡ Err Conflict)) ×
+        prefix r post sr' xr' log' × (mr' ≡ mr)) ⊎
+    (prefix (Ok (pc + 2, fp, steps + 2)) start sr' xr' twice ×
+        MulStep start mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2)) r post mr' ×
+        (log' ≡ fetch twice (pc + 2)))

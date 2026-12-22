@@ -1,0 +1,69 @@
+// The portable model uses the base polynomial x^64 + x^4 + x^3 + x + 1.
+// Horner's rule processes the high bits first.
+#[total]
+fn kmul_bits(a: u64, b: u64, n: u8) -> u64
+    ensures { result ≡ specs.poly a b n }
+{
+    if n == 0 { return 0; }
+    let upper = kmul_bits(a, b >> 1, n - 1);
+    let shifted = upper << 1;
+    let reduced = if upper >> 63 == 0 { shifted } else { shifted ^ 0x1b };
+    if b & 1 == 0 { reduced } else { reduced ^ a }
+}
+
+#[total]
+fn kmul(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.base a b }
+{
+    kmul_bits(a, b, 64)
+}
+
+#[total]
+fn sq_n(a: u64, n: u8) -> u64
+    ensures { result ≡ specs.squares a n }
+{
+    if n == 0 { return a; }
+    let t = sq_n(a, n - 1);
+    kmul(t, t)
+}
+
+impl F192 {
+    #[total]
+    pub fn is_zero(self) -> bool
+        ensures { (result ≡ true) ↔ (self ≡ specs.zero) }
+@is_zero@
+
+    // Use the portable formula with the reduction pushed through the XORs.
+    #[total]
+    pub fn mul(self, rhs: Self) -> Self
+        ensures { result ≡ specs.product self rhs }
+    {
+        let (a0, a1, a2) = (self.c0, self.c1, self.c2);
+        let (b0, b1, b2) = (rhs.c0, rhs.c1, rhs.c2);
+@karatsuba@
+    }
+
+    // The conjugates form m. The low limb of self * m gives the base norm.
+    #[total]
+    pub fn inv(self) -> Self
+        ensures { result ≡ specs.inverse self }
+    {
+@norm@
+        let k = kinv(norm.c0);
+        F192::new(kmul(m.c0, k), kmul(m.c1, k), kmul(m.c2, k))
+    }
+
+    #[total]
+    pub const fn frobenius(self) -> Self
+        ensures { result ≡ specs.frob self }
+@frobenius@
+}
+
+// The addition chain in crates/verifier/src/field.rs, K::inv.
+// t_i denotes the power 2^i - 1. The last square gives 2^64 - 2.
+#[total]
+fn kinv(a: u64) -> u64
+    ensures { result ≡ specs.base_inv a }
+{
+@chain@
+}

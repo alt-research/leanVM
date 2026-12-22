@@ -6,6 +6,17 @@ pub mod XorWitness
 pub mod Xor
 pub mod Access
 pub mod Composition
+pub mod Arithmetic
+pub mod Karatsuba
+pub mod MulWitness
+pub mod Mul
+pub mod MulBudget
+pub mod Triple
+pub mod Solve
+
+pub from Rattle.leanisa.crate.proofs.Arithmetic use
+    kmul_bits-default_tactic, sq_n-default_tactic, impl-F192-2-inv-default_tactic
+pub from Rattle.leanisa.crate.proofs.Karatsuba use impl-F192-2-mul-default_tactic
 
 from native.Bits use bit_and-two-pow-sub-one
 from RattleGenerated.Prelude use ℕ, List, Some, bit_and, ◌%◌, ◌≡◌

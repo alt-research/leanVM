@@ -1,0 +1,66 @@
+from Prim.Native.Nat use zero as z, suc
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌%◌, ◌^◌, ◌/◌, bit_and, bit_xor, cond, eqb
+from Rattle.leanisa.types use F192
+
+abbrev pub zero : F192
+zero = record { c0 = 0; c1 = 0; c2 = 0 }
+
+-- The discarded top bit contributes x^4 + x^3 + x + 1.
+abbrev pub times_x : ℕ → ℕ
+times_x v =
+    let shift = v * 2 % 2 ^ 64 in
+    cond (eqb (v / 2 ^ 63) 0) shift (bit_xor shift 0x1b)
+
+abbrev pub bit_step : ℕ → ℕ → ℕ → ℕ
+bit_step a b v = cond (eqb (bit_and b 1) 0) (times_x v) (bit_xor (times_x v) a)
+
+-- Horner evaluation of the low n bits of b with coefficient a.
+unfoldable pub poly : ℕ → ℕ → ℕ → ℕ
+poly a b z = 0
+poly a b (suc n) = bit_step a b (poly a (b / 2) n)
+
+abbrev pub base : ℕ → ℕ → ℕ
+base a b = poly a b 64
+
+unfoldable pub squares : ℕ → ℕ → ℕ
+squares a z = a
+squares a (suc n) = let t = squares a n in base t t
+
+abbrev pub base_inv : ℕ → ℕ
+base_inv a =
+    let t2 = base (squares a 1) a in
+    let t3 = base (squares t2 1) a in
+    let t6 = base (squares t3 3) t3 in
+    let t12 = base (squares t6 6) t6 in
+    let t24 = base (squares t12 12) t12 in
+    let t48 = base (squares t24 24) t24 in
+    let t60 = base (squares t48 12) t12 in
+    let t63 = base (squares t60 3) t3 in
+    squares t63 1
+
+-- Coefficients of the product in K[y] before and after folding by y^3 + y + 1.
+abbrev pub coeffs : F192 → F192 → F192
+coeffs a b =
+    let d0 = base a.c0 b.c0 in
+    let d1 = bit_xor (base a.c0 b.c1) (base a.c1 b.c0) in
+    let d2 = bit_xor (bit_xor (base a.c0 b.c2) (base a.c1 b.c1)) (base a.c2 b.c0) in
+    let d3 = bit_xor (base a.c1 b.c2) (base a.c2 b.c1) in
+    let d4 = base a.c2 b.c2 in
+    record { c0 = bit_xor d0 d3; c1 = bit_xor (bit_xor d1 d3) d4; c2 = bit_xor d2 d4 }
+
+unfoldable pub product : F192 → F192 → F192
+product = coeffs
+
+abbrev pub frob : F192 → F192
+frob a = record { c0 = a.c0; c1 = a.c2; c2 = bit_xor a.c1 a.c2 }
+
+-- The inversion algorithm. This definition and its implementation
+-- contract do not assume an inverse or cancellation law.
+abbrev pub by_norm : F192 → F192
+by_norm a =
+    let m = product (frob a) (frob (frob a)) in
+    let k = base_inv (product a m).c0 in
+    record { c0 = base m.c0 k; c1 = base m.c1 k; c2 = base m.c2 k }
+
+unfoldable pub inverse : F192 → F192
+inverse = by_norm

@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use refl, ◌<◌, ◌^◌
+from Rattle.leanisa.types use Srow, verifier-E
+from Rattle.leanisa.specs use ready, XorReady, afterSet, visits, fetch, Triple
+from Rattle.leanisa.crate.proofs.XorWitness use xor
+from Rattle.leanisa.crate.proofs.Composition use supplied-pair, Supplied
+from Rattle.leanisa.crate.proofs.Triple use prefixMem
+from RattleGenerated.Prelude use
+    List, Some, Result, Ok, true, false, ℕ, inl, inr, ◌+◌, ◌≡◌, ◌≢◌, ◌↔◌, ◌⊎◌
+from Rattle.leanisa.types use Mem, Fault, Xrow, Written
+from Rattle.leanisa.specs use
+    cell, written, solve, recovered, blocked, zero, product, inverse, MulReady, MulStep, Legal
+from Rattle.leanisa.crate.proofs.Arithmetic use Laws, valid, unique-left, unique-right
+from Rattle.leanisa.crate.proofs.Witness use Image, Consistent
+from Rattle.leanisa.crate.proofs.Refinement use view, limbs
+from Rattle.leanisa.crate.proofs.XorWitness use value
+from Rattle.leanisa.crate.proofs.Xor use Initialized, Fits
+from Rattle.leanisa.crate.proofs.MulWitness use Agrees, backfill-iff
+from Rattle.leanisa.crate.proofs.Mul use word, times, pending, inferred, mul-correct
+from Rattle.leanisa.crate.proofs.MulBudget use supplied
+from std.Path use ap, sym, ◌∙◌
+
+-- Removing the inferred-value condition requires uniqueness of division.
+-- These are explicit premises of this corollary only.
+pub determines : (laws : Laws) (m : Mem) (a b c n : ℕ) (image : Image) →
+    Fits n a b c → solve m a b c ≡ true → ¬ blocked m a b c →
+    valid (word (image a)) → valid (word (image b)) →
+    Consistent n (view m) image → image c ≡ times (image a) (image b) →
+    Agrees (pending m a b c) image
+determines laws m a b c n image fits on nz ha hb ok eq =
+  let left = word (image a) in
+  let right = word (image b) in
+  let dest = (cell m c).word in
+  let prior = ok c fits.2 (limbs dest) (grind only on) in
+  let calculated : product left right ≡ dest = ap word (sym eq ∙ prior) in
+  let split : (written m a ≡ true) ⊎ (written m a ≡ false) = grind in
+  rw on (elim split [
+    | inl known ↦
+      let assigned = ok a fits.0 (limbs (cell m a).word) (grind only known) in
+      let same : left ≡ (cell m a).word = ap word assigned in
+      let nonzero : left ≢ zero = grind only (same, on, known, nz) in
+      let result = unique-left laws dest left right hb ha nonzero calculated in
+      grind only (result, same, known)
+    | inr other ↦
+      let assigned = ok b fits.1 (limbs (cell m b).word) (grind only (other, on)) in
+      let same : right ≡ (cell m b).word = ap word assigned in
+      let nonzero : right ≢ zero = grind only (same, on, other, nz) in
+      let result = unique-right laws dest right left ha hb nonzero calculated in
+      grind only (result, same, other)
+  ])
+
+pub solved-mul : (laws : Laws) (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulReady m a b c → Initialized m a → Initialized m b → solve m a b c ≡ true →
+    MulStep m rows pc fp a b c steps visits out post rows' →
+    (n : ℕ) → Fits n a b c → (image : Image) → valid (word (image a)) → valid (word (image b)) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × Consistent n (view post) image) ↔
+    (Legal a b c × (¬ blocked m a b c) × Consistent n (view m) image ×
+      (image c ≡ times (image a) (image b)))
+solved-mul laws m rows pc fp a b c steps visits out post rows' safe ia ib on transition n fits image ha hb =
+  let checked = mul-correct m rows pc fp a b c steps visits out post rows' safe ia ib transition n fits image in
+  (λ h.
+    let facts = checked.0 h in
+    (facts.0, facts.1, facts.2.0, facts.2.4),
+   λ h.
+    let src = recovered m a b c in
+    let pre = (safe h.0).0 in
+    let fixed = determines laws m a b c n image fits on h.1 ha hb h.2 h.3 in
+    let initial = (backfill-iff n (pending m a b c) (view m) (view src)
+         (inferred m a b c n pre fits) image).1 (h.2, fixed) in
+    let fields = (supplied m a b c pre).1 (inr on) in
+    let left = initial a fits.0 (value (view src) a) (grind only fields.0) in
+    let right = initial b fits.1 (value (view src) b) (grind only fields.1) in
+    checked.1 (h.0, h.1, (h.2, fixed, left, right, h.3)))
+
+-- The same corollary after the SET and XOR have supplied the known
+-- factor and product, or preserved them from the initial memory.
+pub solved-triple : (laws : Laws) (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' mr' : List Xrow) (log' : List ℕ) →
+    let d = fp + o in
+    let mid = prefixMem m d k x y z in
+    (d < 2 ^ 28 → ready m d) →
+    XorReady (afterSet m d k) x y z → Initialized m x → Initialized m y →
+    Supplied m d x → Supplied m d y →
+    MulReady mid a b c → Initialized mid a → Initialized mid b → solve mid a b c ≡ true →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    (n : ℕ) → d < n → Fits n x y z → Fits n a b c →
+    (image : Image) → valid (word (image a)) → valid (word (image b)) →
+    ((out ≡ Ok (pc + 3, fp, steps + 3)) × Consistent n (view post) image) ↔
+    ((d < 2 ^ 28) × Legal x y z × Legal a b c × (¬ blocked mid a b c) ×
+        Consistent n (view m) image × (image d ≡ (k.c0, k.c1, k.c2)) ×
+        (image z ≡ xor (image x) (image y)) × (image c ≡ times (image a) (image b)))
+solved-triple laws m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log'
+    entry safe ix iy sx sy allowed ia ib on run n hd hx hm image ha hb =
+  let mid = prefixMem m (fp + o) k x y z in
+  let twice = fetch (fetch log pc) (pc + 1) in
+  let pair = supplied-pair m sr xr log pc fp o k x y z steps in
+  elim run [
+    | inl stop ↦
+      let impossible = pair out post sr' xr' log' entry safe ix iy sx sy stop.1 n hd hx image in
+      (λ h. absurd (grind only (stop.0, h.0)),
+       λ h.
+         let result = (impossible.1 (h.0, h.1, h.4, h.5, h.6)).0 in
+         absurd (grind only (stop.0, result)))
+    | inr both ↦
+      let prior = pair (Ok (pc + 2, fp, steps + 2)) mid sr' xr' twice entry safe ix iy sx sy both.0 n hd hx image in
+      let final = solved-mul laws mid mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2))
+            out post mr' allowed ia ib on both.1 n hm image ha hb in
+      (λ h.
+         let last = final.0 (grind only h.0, h.1) in
+         let start = prior.0 (refl, last.2) in
+         (start.0, start.1, last.0, last.1, start.2, start.3, start.4, last.3),
+       λ h.
+         let middle = (prior.1 (h.0, h.1, h.4, h.5, h.6)).1 in
+         let done = final.1 (h.2, h.3, middle, h.7) in
+         (grind only done.0, done.1))
+  ]

@@ -1,0 +1,156 @@
+from RattleGenerated.Prelude use
+    List, None, Some, Option, Result, Ok, ℕ, true, false, cond, inl, inr, refl,
+    ◌+◌, ◌≡◌, ◌≢◌, ◌⊎◌, ◌↔◌
+from Rattle.leanisa.types use Mem, Fault, F192, Xrow, Written
+from Rattle.leanisa.specs use
+    cell, read, filled, ready, written, solve, blocked, missing, quotient, recovered, Lookup,
+    product, mulOutput, Legal, XorReady, MulReady, MulStep, can_set
+from native.List use get_or-set_same, get_or-set-ne
+from native.Decide use ℕ_discrete
+from std.Path use ap₂, sym, ◌∙◌
+from Rattle.leanisa.crate.proofs.Witness use Image, Word, Consistent
+from Rattle.leanisa.crate.proofs.Refinement use view, limbs, after-set
+from Rattle.leanisa.crate.proofs.XorWitness use value, Read
+from Rattle.leanisa.crate.proofs.Xor use Initialized, Fits, read-step, read-value, read-preserves-init
+from Rattle.leanisa.crate.proofs.MulWitness use Backfill, Agrees, backfill-iff, mul-iff, mul-conflict
+use Rattle.leanisa.crate.proofs.Witness as W
+
+abbrev pub word : Word → F192
+word v = record { c0 = v.0; c1 = v.1; c2 = v.2 }
+
+abbrev pub times : Word → Word → Word
+times x y = limbs (product (word x) (word y))
+
+-- The solver fills an unassigned source, never a pre-existing assignment.
+-- This is a plain put, so it consumes no access count.
+abbrev pub pending : Mem → ℕ → ℕ → ℕ → Option (ℕ × Word)
+pending m a b c = cond (solve m a b c) (Some (missing m a b, limbs (quotient m a b c))) None
+
+pub inferred : (m : Mem) (a b c n : ℕ) → Lookup m a b c → Fits n a b c →
+    Backfill n (pending m a b c) (view m) (view (recovered m a b c))
+inferred m a b c n valid fits =
+  let i = missing m a b in
+  let v = quotient m a b c in
+  let enabled : (solve m a b c ≡ true) ⊎ (solve m a b c ≡ false) = grind in
+  elim enabled [
+    | inr off ↦ rw off refl
+    | inl on ↦
+      let below : ready m i = grind only (valid.0, valid.1) in
+      let free : view m i ≡ None = grind only on in
+      rw on (grind only (fits, on), inl free, grind (get_or-set_same), λ j _ other. grind (get_or-set-ne))
+  ]
+
+pub init-after : (m : Mem) (a b c i : ℕ) → Lookup m a b c → Initialized m i →
+    Initialized (recovered m a b c) i
+init-after m a b c i valid init =
+  let below : ready m (missing m a b) = grind only (valid.0, valid.1) in
+  elim (ℕ_discrete (missing m a b) i) [
+    | yes same ↦ grind (get_or-set_same)
+    | no other ↦ grind (get_or-set-ne)
+  ]
+
+pub reads : (m : Mem) (n a b c : ℕ) →
+    XorReady m a b c → Legal a b c → Initialized m a → Initialized m b → Fits n a b c →
+    let first = read m a in
+    Read n a (view m) (view first) × Read n b (view first) (view (read first b)) ×
+    (limbs (mulOutput m a b) ≡ times (value (view m) a) (value (view first) b))
+reads m n a b c valid legal init-a init-b fits =
+  let pre = valid legal in
+  let second = read-preserves-init m a b pre.0 init-b in
+  (read-step m a n pre.0 init-a fits.0, read-step (read m a) b n pre.1 second fits.1,
+   ap₂ times (read-value m a init-a) (read-value (read m a) b second))
+
+-- Preconditions on a fixed image for an execution that actually reaches
+-- the two reads. A back-filled value and fresh zero reads are both pinned.
+abbrev pub Equation : Mem → ℕ → ℕ → ℕ → ℕ → Image → Type 0
+Equation m a b c n image =
+  let start = recovered m a b c in
+  Consistent n (view m) image × Agrees (pending m a b c) image ×
+  (image a ≡ value (view start) a) × (image b ≡ value (view start) b) ×
+  (image c ≡ times (image a) (image b))
+
+abbrev pub Possible : Mem → ℕ → ℕ → ℕ → Type 0
+Possible m a b c =
+  let start = recovered m a b c in
+  can_set (cell (read (read start a) b) c) (mulOutput start a b)
+
+pub accepts-iff : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulStep m rows pc fp a b c steps visits out post rows' →
+    (out ≡ Ok (pc + 1, fp, steps + 1)) ↔
+       (Legal a b c × (¬ blocked m a b c) × Possible m a b c)
+accepts-iff m rows pc fp a b c steps visits out post rows' transition = grind
+
+-- Even when the missing operand was inferred, the executor multiplies
+-- again and checks the result. There is no hypothesis that division worked.
+pub mul-correct : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulReady m a b c → Initialized m a → Initialized m b →
+    MulStep m rows pc fp a b c steps visits out post rows' →
+    (n : ℕ) → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × Consistent n (view post) image) ↔
+    (Legal a b c × (¬ blocked m a b c) × Equation m a b c n image)
+mul-correct m rows pc fp a b c steps visits out post rows' valid ia ib transition n fits image =
+  let start = recovered m a b c in
+  let first = read start a in
+  let both = read first b in
+  let v = mulOutput start a b in
+  let old = cell both c in
+  let supply = λ (h : Legal a b c). backfill-iff n (pending m a b c) (view m) (view start)
+        (inferred m a b c n (valid h).0 fits) image in
+  let access = λ (h : Legal a b c) (nz : ¬ blocked m a b c).
+        reads start n a b c ((valid h).1 nz) h (init-after m a b c a (valid h).0 ia)
+          (init-after m a b c b (valid h).0 ib) fits in
+  elim transition [
+    | inl outside ↦ (λ h. absurd (grind only (outside.1, h.0)), λ h. absurd (outside.0 h.0))
+    | inr inside ↦ elim inside [
+      | inl stop ↦ (λ h. absurd (grind only (stop.2, h.0)), λ h. absurd (h.1 stop.1))
+      | inr run ↦ elim run [
+        | inl clash ↦
+          let taken = access clash.0 clash.1 in
+          let known : view both c ≡ Some (limbs old.word) = grind only clash.2.0 in
+          let different : limbs old.word ≢ times (value (view start) a) (value (view first) b) =
+              grind only (clash.2.1, taken.2) in
+          let impossible = mul-conflict times n a b c (limbs old.word) (view start) (view first) (view both)
+              taken.0 taken.1 fits.2 known different image in
+          (λ h. absurd (grind only (clash.3, h.0)),
+           λ h. absurd (impossible ((supply clash.0).1 (h.2.0, h.2.1)) h.2.2 h.2.3 h.2.4))
+        | inr ok ↦
+          let taken = access ok.0 ok.1 in
+          let slot = (((valid ok.0).1 ok.1) ok.0).2 in
+          let write : W.Step n c (times (value (view start) a) (value (view first) b)) (view both) (view post) =
+              rw (← taken.2, ok.4) (after-set both c v slot.0 ok.2 n fits.2) in
+          let agree = mul-iff times n a b c (view start) (view first) (view both) (view post) taken.0 taken.1 write image in
+          (λ h.
+            let facts = agree.0 h.1 in
+            let pre = (supply ok.0).0 facts.0 in
+            (ok.0, ok.1, (pre.0, pre.1, facts.1, facts.2, facts.3)),
+           λ h.
+            let fixed = (supply ok.0).1 (h.2.0, h.2.1) in
+            (ok.3, agree.1 (fixed, h.2.2, h.2.3, h.2.4)))
+      ]
+    ]
+  ]
+
+-- With both inputs supplied the executor never tries to infer an operand.
+-- The witness then has exactly the ISA multiplication constraint.
+pub written-mul : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulReady m a b c → (cell m a).state ≡ Written → (cell m b).state ≡ Written →
+    MulStep m rows pc fp a b c steps visits out post rows' →
+    (n : ℕ) → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × Consistent n (view post) image) ↔
+    (Legal a b c × Consistent n (view m) image × (image c ≡ times (image a) (image b)))
+written-mul m rows pc fp a b c steps visits out post rows' valid ha hb transition n fits image =
+  let checked = mul-correct m rows pc fp a b c steps visits out post rows'
+        valid (inl ha) (inl hb) transition n fits image in
+  let off : solve m a b c ≡ false = grind only (ha, hb) in
+  let no-fill : pending m a b c ≡ None = rw off refl in
+  let no-write : recovered m a b c ≡ m = rw off refl in
+  (λ h.
+     let eqs = checked.0 h in
+     (eqs.0, eqs.2.0, eqs.2.4),
+   λ h.
+     let left = h.1 a fits.0 (value (view m) a) (grind only ha) in
+     let right = h.1 b fits.1 (value (view m) b) (grind only hb) in
+     checked.1 (h.0, grind only off, (h.1, rw no-fill tt, rw no-write left, rw no-write right, h.2)))

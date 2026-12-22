@@ -1,0 +1,82 @@
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ⊤, ◌<◌, ◌≡◌, ◌≢◌, ◌↔◌
+from Rattle.leanisa.crate.proofs.Witness use Word, Memory, Image, Consistent
+use Rattle.leanisa.crate.proofs.Witness as W
+from Rattle.leanisa.crate.proofs.XorWitness use Read, read-preserves, set-xor-iff, value, xor
+from std.Path use ap₂, sym, ◌∙◌
+
+-- The memory argument is independent of the arithmetic implementation.
+-- Both source reads follow the optional write of a missing operand.
+pub mul-iff : (product : Word → Word → Word) (n a b c : ℕ) (before mid1 mid2 post : Memory) →
+    Read n a before mid1 → Read n b mid1 mid2 →
+    W.Step n c (product (value before a) (value mid1 b)) mid2 post →
+    (image : Image) → Consistent n post image ↔
+    (Consistent n before image × (image a ≡ value before a) × (image b ≡ value before b) ×
+        (image c ≡ product (image a) (image b)))
+mul-iff product n a b c before mid1 mid2 post ra rb wc image =
+  let first = W.set-iff n a (value before a) before mid1 ra image in
+  let second = W.set-iff n b (value mid1 b) mid1 mid2 rb image in
+  let result = W.set-iff n c (product (value before a) (value mid1 b)) mid2 post wc image in
+  let stable = read-preserves n a before mid1 ra b rb.0 in
+  (λ ok.
+     let out = result.0 ok in
+     let right = second.0 out.0 in
+     let left = first.0 right.0 in
+     (left.0, left.1, right.1 ∙ stable, out.1 ∙ sym (ap₂ product left.1 right.1)),
+   λ eqs.
+     let right = eqs.2 ∙ sym stable in
+     result.1 (second.1 (first.1 (eqs.0, eqs.1), right), eqs.3 ∙ ap₂ product eqs.1 right))
+
+-- A write conflict can come from either input, including a fresh read,
+-- or from a previous instruction. It rules out any matching fixed image.
+pub mul-conflict : (product : Word → Word → Word) (n a b c : ℕ) (old : Word) (before mid1 mid2 : Memory) →
+    Read n a before mid1 → Read n b mid1 mid2 →
+    c < n → mid2 c ≡ Some old → old ≢ product (value before a) (value mid1 b) →
+    (image : Image) → Consistent n before image →
+    image a ≡ value before a → image b ≡ value before b → image c ≢ product (image a) (image b)
+mul-conflict product n a b c old before mid1 mid2 ra rb below known different image consistent left right =
+  let stable = read-preserves n a before mid1 ra b rb.0 in
+  let first = (W.set-iff n a (value before a) before mid1 ra image).1 (consistent, left) in
+  let second = (W.set-iff n b (value mid1 b) mid1 mid2 rb image).1 (first, right ∙ sym stable) in
+  λ eq. different (sym (second c below old known) ∙ eq ∙ ap₂ product left (right ∙ sym stable))
+
+-- Record the effect of a possible back-fill. The dispatch proof determines
+-- whether it happens, which operand is missing and how its value is computed.
+abbrev pub Backfill : ℕ → Option (ℕ × Word) → Memory → Memory → Type 0
+Backfill n None before ready = before ≡ ready
+Backfill n (Some p) before ready = W.Step n p.0 p.1 before ready
+
+abbrev pub Agrees : Option (ℕ × Word) → Image → Type 0
+Agrees None image = ⊤
+Agrees (Some p) image = image p.0 ≡ p.1
+
+pub backfill-iff : (n : ℕ) (pending : Option (ℕ × Word)) (before ready : Memory) →
+    Backfill n pending before ready → (image : Image) →
+    Consistent n ready image ↔ (Consistent n before image × Agrees pending image)
+backfill-iff n None before ready same image =
+  (λ ok. (rw same ok, tt), λ h. rw (← same) h.0)
+backfill-iff n (Some p) before ready write image = W.set-iff n p.0 p.1 before ready write image
+
+-- One image must satisfy all three instructions. The XOR pins refer to
+-- memory after SET. The MUL pins refer to memory after XOR and any back-fill.
+pub set-xor-mul-iff : (product : Word → Word → Word) (n d x y z a b c : ℕ) (k : Word)
+    (init assigned x1 x2 computed ready mid1 mid2 post : Memory) (pending : Option (ℕ × Word)) →
+    W.Step n d k init assigned → Read n x assigned x1 → Read n y x1 x2 →
+    W.Step n z (xor (value assigned x) (value x1 y)) x2 computed →
+    Backfill n pending computed ready → Read n a ready mid1 → Read n b mid1 mid2 →
+    W.Step n c (product (value ready a) (value mid1 b)) mid2 post →
+    (image : Image) → Consistent n post image ↔
+    (Consistent n init image × (image d ≡ k) ×
+        (image x ≡ value assigned x) × (image y ≡ value assigned y) × (image z ≡ xor (image x) (image y)) ×
+        Agrees pending image × (image a ≡ value ready a) × (image b ≡ value ready b) ×
+        (image c ≡ product (image a) (image b)))
+set-xor-mul-iff product n d x y z a b c k init assigned x1 x2 computed ready mid1 mid2 post pending
+    wd rx ry wz fill ra rb wc image =
+  let pair = set-xor-iff n d x y z k init assigned x1 x2 computed wd rx ry wz image in
+  let prepare = backfill-iff n pending computed ready fill image in
+  let finish = mul-iff product n a b c ready mid1 mid2 post ra rb wc image in
+  (λ ok.
+     let last = finish.0 ok in
+     let middle = prepare.0 last.0 in
+     let first = pair.0 middle.0 in
+     (first.0, first.1, first.2, first.3, first.4, middle.1, last.1, last.2, last.3),
+   λ h. finish.1 (prepare.1 (pair.1 (h.0, h.1, h.2, h.3, h.4), h.5), h.6, h.7, h.8))

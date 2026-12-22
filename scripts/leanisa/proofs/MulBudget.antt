@@ -1,0 +1,174 @@
+from std.Path use sym, ◌∙◌
+from Rattle.leanisa.crate.proofs.Composition use pair-counts, pair-clean-iff, Supplied
+from RattleGenerated.Prelude use
+    List, Ok, Result, inl, inr, refl, ℕ, length, true, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌, ◌≡◌, ◌≢◌, ◌↔◌, ◌⊎◌
+from Rattle.leanisa.types use Mem, Fault, Srow, Xrow, Written, Linked, F192, verifier-E
+from Rattle.leanisa.specs use
+    cell, read, ready, filled, counted, encode, output, afterSet, afterXor, Triple, fetch, visits, XorReady, Legal, Lookup, solve,
+    missing, recovered, blocked, mulOutput, MulReady, MulStep
+from Rattle.leanisa.crate.proofs.Budget use Room, xor-ready, read-room, write-room
+from Rattle.leanisa.crate.proofs.Access use hit, read-count, write-count, no-new-reads
+from native.List use get_or-set_same, get_or-set-ne, length-set, lengths
+from native.Decide use ℕ_discrete
+
+-- Inference uses put, so even a write to the missing operand consumes
+-- no access count. Reserve only the two reads and the counted write.
+recover-room : (m : Mem) (a b c i : ℕ) →
+    Room m i 3 → Room (recovered m a b c) i 3
+recover-room m a b c i room = elim (ℕ_discrete (missing m a b) i) [
+  | yes same ↦ grind (length-set, get_or-set_same)
+  | no other ↦ grind (length-set, get_or-set-ne)
+]
+
+pub mul-ready : (m : Mem) (a b c : ℕ) →
+    Room m a 3 → Room m b 3 → Room m c 3 → MulReady m a b c
+mul-ready m a b c ha hb hc _ =
+  (((ha.0, ha.1, omega ha.2), (hb.0, hb.1, omega hb.2), (hc.0, hc.1, omega hc.2)),
+   λ _. xor-ready (recovered m a b c) a b c
+      (recover-room m a b c a ha) (recover-room m a b c b hb) (recover-room m a b c c hc))
+
+prefix-room : (m : Mem) (d x y z i : ℕ) (k : verifier-E) →
+    Room m i 7 → Room (afterXor (afterSet m d k) x y z) i 3
+prefix-room m d x y z i k room =
+  let assigned = afterSet m d k in
+  let first = write-room m d i 6 (encode k) room in
+  let left = read-room assigned x i 5 first in
+  let right = read-room (read assigned x) y i 4 left in
+  write-room (read (read assigned x) y) z i 3 (output assigned x y) right
+
+-- One SET write, two XOR reads and one write, then two MUL reads and
+-- one write. All seven may address the same cell.
+pub set-xor-mul-ready : (m : Mem) (d x y z a b c : ℕ) (k : verifier-E) →
+    Room m a 7 → Room m b 7 → Room m c 7 → MulReady (afterXor (afterSet m d k) x y z) a b c
+set-xor-mul-ready m d x y z a b c k ha hb hc =
+  mul-ready (afterXor (afterSet m d k) x y z) a b c
+    (prefix-room m d x y z a k ha) (prefix-room m d x y z b k hb) (prefix-room m d x y z c k hc)
+
+pub room-from-steps : (m : Mem) (i steps : ℕ) →
+    i < length m.cells → (cell m i).state ≢ Linked →
+    steps < 2 ^ 27 → (cell m i).count ≤ 30 * steps → Room m i 7
+room-from-steps m i steps below free budget visits = (below, free, omega)
+
+pub recover-count : (m : Mem) (a b c i : ℕ) → Lookup m a b c →
+    (cell (recovered m a b c) i).count ≡ (cell m i).count
+recover-count m a b c i lookup =
+  let below : missing m a b < length m.cells = grind only (lookup.0.0, lookup.1.0) in
+  elim (ℕ_discrete (missing m a b) i) [
+    | yes same ↦ grind (get_or-set_same)
+    | no other ↦ grind (get_or-set-ne)
+  ]
+
+pub recover-log : (m : Mem) (a b c : ℕ) →
+    (recovered m a b c).unwritten_reads ≡ m.unwritten_reads
+recover-log m a b c = grind
+
+pub counts : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulReady m a b c → MulStep m rows pc fp a b c steps visits out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) → (i : ℕ) →
+    (cell post i).count ≡ (cell m i).count + hit i a + hit i b + hit i c
+counts m rows pc fp a b c steps visits out post rows' valid transition success i =
+  let legal : Legal a b c = grind only (transition, success) in
+  let active : ¬ blocked m a b c = grind only (transition, success) in
+  let start = recovered m a b c in
+  let pre = (valid legal).1 active legal in
+  let prior = recover-count m a b c i (valid legal).0 in
+  let at-a = read-count start a i pre.0 in
+  let at-b = read-count (read start a) b i pre.1 in
+  let at-c = write-count (read (read start a) b) c i (mulOutput start a b) pre.2 in
+  grind only (transition, success, prior, at-a, at-b, at-c)
+
+-- A successful back-fill writes the missing operand before its first read.
+-- With no back-fill a new diagnostic is avoided only if both were assigned.
+pub supplied : (m : Mem) (a b c : ℕ) → Lookup m a b c →
+    (((cell (recovered m a b c) a).state ≡ Written) × ((cell (recovered m a b c) b).state ≡ Written)) ↔
+    ((((cell m a).state ≡ Written) × ((cell m b).state ≡ Written)) ⊎ (solve m a b c ≡ true))
+supplied m a b c lookup = grind (get_or-set_same, get_or-set-ne)
+
+pub clean-iff : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    MulReady m a b c → MulStep m rows pc fp a b c steps visits out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) →
+    (post.unwritten_reads ≡ m.unwritten_reads) ↔
+    ((((cell m a).state ≡ Written) × ((cell m b).state ≡ Written)) ⊎ (solve m a b c ≡ true))
+clean-iff m rows pc fp a b c steps visits out post rows' valid transition success =
+  let legal : Legal a b c = grind only (transition, success) in
+  let active : ¬ blocked m a b c = grind only (transition, success) in
+  let start = recovered m a b c in
+  let pre = (valid legal).1 active legal in
+  let same : post.unwritten_reads ≡ (read (read start a) b).unwritten_reads = grind only (transition, success) in
+  let initial : start.unwritten_reads ≡ m.unwritten_reads = recover-log m a b c in
+  let check = no-new-reads start a b pre.0 in
+  let known = supplied m a b c (valid legal).0 in
+  (λ h. known.0 (check.0 (grind only (same, initial, h))),
+   λ h. grind only (same, initial, check.1 (known.1 h)))
+
+-- Count each occurrence across all three dispatches, including aliases
+-- between instructions. The optional operand back-fill adds no hit.
+pub triple-counts : (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow)
+    (xr' mr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) → XorReady (afterSet m (fp + o) k) x y z →
+    MulReady (afterXor (afterSet m (fp + o) k) x y z) a b c →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    out ≡ Ok (pc + 3, fp, steps + 3) → (i : ℕ) →
+    (cell post i).count ≡ (cell m i).count + hit i (fp + o) + hit i x + hit i y + hit i z
+        + hit i a + hit i b + hit i c
+triple-counts m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' valid safe ok triple success i =
+  elim triple [
+    | inl stop ↦ absurd (grind only (stop.0, success))
+    | inr done ↦
+      let start = afterXor (afterSet m (fp + o) k) x y z in
+      let twice = fetch (fetch log pc) (pc + 1) in
+      let prefix = pair-counts m sr xr log pc fp o k x y z steps
+            (Ok (pc + 2, fp, steps + 2)) start sr' xr' twice valid safe done.0 refl i in
+      let last = counts start mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2))
+            out post mr' ok done.1 (grind only success) i in
+      grind only (prefix, last)
+  ]
+
+-- Two reads cannot remove an earlier diagnostic. Equal lengths therefore
+-- imply exact equality, including the order of the existing log.
+read-log : (m : Mem) (a b : ℕ) →
+    let after = (read (read m a) b).unwritten_reads in
+    (length m.unwritten_reads ≤ length after) ×
+    (length after ≡ length m.unwritten_reads → after ≡ m.unwritten_reads)
+read-log m a b = grind lengths
+
+pub triple-clean-iff : (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow)
+    (xr' mr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) → XorReady (afterSet m (fp + o) k) x y z →
+    MulReady (afterXor (afterSet m (fp + o) k) x y z) a b c →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    out ≡ Ok (pc + 3, fp, steps + 3) →
+    let start = afterXor (afterSet m (fp + o) k) x y z in
+    (post.unwritten_reads ≡ m.unwritten_reads) ↔
+    (Supplied m (fp + o) x × Supplied m (fp + o) y ×
+        ((((cell start a).state ≡ Written) × ((cell start b).state ≡ Written)) ⊎ (solve start a b c ≡ true)))
+triple-clean-iff m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' valid safe ok triple success =
+  elim triple [
+    | inl stop ↦ absurd (grind only (stop.0, success))
+    | inr done ↦
+      let assigned = afterSet m (fp + o) k in
+      let start = afterXor assigned x y z in
+      let twice = fetch (fetch log pc) (pc + 1) in
+      let prefix = pair-clean-iff m sr xr log pc fp o k x y z steps
+            (Ok (pc + 2, fp, steps + 2)) start sr' xr' twice valid safe done.0 refl in
+      let last = clean-iff start mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2))
+            out post mr' ok done.1 (grind only success) in
+      let input = recovered start a b c in
+      let saved : post.unwritten_reads ≡ (read (read input a) b).unwritten_reads =
+            grind only (done.1, success) in
+      (λ h.
+         let before = read-log assigned x y in
+         let after = read-log input a b in
+         let equal : length start.unwritten_reads ≡ length m.unwritten_reads =
+               grind only (before.0, after.0, recover-log start a b c, saved, h) in
+         let middle : start.unwritten_reads ≡ m.unwritten_reads = before.1 equal in
+         let both = prefix.0 middle in
+         (both.0, both.1, last.0 (h ∙ sym middle)),
+       λ h. last.1 h.2 ∙ prefix.1 (h.0, h.1))
+  ]
