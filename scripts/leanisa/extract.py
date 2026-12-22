@@ -1,4 +1,4 @@
-"""Select the serial SET arm and its callees from the pinned Rust tree."""
+"""Select the serial SET and XOR paths and their callees from the pinned Rust tree."""
 
 from pathlib import Path
 import re
@@ -34,7 +34,7 @@ def body(text, name, template):
 def source():
     tree = subprocess.check_output(["git", "rev-parse", "HEAD:crates"], cwd=ROOT, text=True).strip()
     if tree != TREE:
-        raise SystemExit(f"Review the SET extraction for crates tree {tree} before updating its pin")
+        raise SystemExit(f"Review the instruction extraction for crates tree {tree} before updating its pin")
     subprocess.run(["git", "diff", "--exit-code", "--quiet", "HEAD", "--", "crates"], cwd=ROOT, check=True)
 
     template = (HERE / "step.rt.in").read_text()
@@ -44,10 +44,11 @@ def source():
     word = (CRATES / "prover/primitives/src/field/gf2_64x3.rs").read_text()
     parts = {
         name: body(executor, name, template)
-        for name in ("run_at", "cell_at", "store", "put", "bump", "put_counted")
+        for name in ("run_at", "cell_at", "store", "put", "bump", "put_counted", "read")
     }
     parts["from_scalar"] = body((CPU / "mod.rs").read_text(), "from_scalar", template)
     parts["new"] = body(word, "new", template)
+    parts["add"] = body(word, "add", template)
     parts["log"] = "    " + unique(layout, r"^pub const MAX_STACKED_LOG: usize = .*;$").group()
     parts["constants"] = "\n".join([
         unique(hints, r"^pub\(crate\) (const MAX_CELLS: u32 = .*;)$").group(1),
@@ -57,6 +58,17 @@ def source():
     parts["fetch"] = unique(executor, r"^        let bytecode_read = \{[\s\S]*?^        \};$").group()
     parts["dispatch"] = unique(executor, r"^            Op::Set \{ o, k \} => \{[\s\S]*?^            \}$").group()
     parts["increment"] = unique(executor, r"^        steps \+= 1;$").group()
+    parts["xor_fetch"] = parts["fetch"]
+    parts["xor_increment"] = parts["increment"]
+    # Specialize the shared Xor/Mul arm at is_xor = true. Keep the
+    # original read order and make the call to F192::add explicit.
+    arm = unique(executor, r"^            Op::Xor .*? => \{[\s\S]*?^            \}$").group()
+    address = unique(arm, r"^                let \(aa, ab, ac\) = .*;$").group()
+    reads = unique(arm, r"^                let \(va, ra\) =[\s\S]*?^                \};$").group()
+    addition = unique(reads, r"if is_xor \{ va \+ vb \} else \{ va \* vb \}").group()
+    emit = unique(arm, r"^                if is_xor \{\n([\s\S]*?)^                \} else \{").group(1)
+    advance = unique(arm, r"^                pc \+= 1;$").group()
+    parts["xor_dispatch"] = "\n".join([address, reads.replace(addition, "va.add(vb)"), emit.rstrip(), advance])
     for name, fragment in parts.items():
         marker = f"@{name}@"
         if template.count(marker) != 1:

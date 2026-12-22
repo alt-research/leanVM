@@ -1,0 +1,175 @@
+from Rattle.leanisa.crate.proofs.Access use clean-iff, counts, write-count, hit
+from RattleGenerated.Prelude use
+    List, Some, Ok, Err, Result, ℕ, refl, inl, inr, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌↔◌, ◌⊎◌
+from Rattle.leanisa.types use Mem, Fault, Srow, Xrow, Conflict, OutOfMemory, Written, verifier-E
+from Rattle.leanisa.specs use cell, ready, visits, fetch, encode, afterSet, Continues, Pair, Legal, XorReady
+from Rattle.leanisa.crate.proofs.Witness use Word, Image, Consistent
+from Rattle.leanisa.crate.proofs.Refinement use view, set-correct
+from Rattle.leanisa.crate.proofs.XorWitness use value, xor
+from Rattle.leanisa.crate.proofs.Xor use Initialized, Fits, xor-correct
+from native.Decide use ℕ_discrete
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from std.Path use sym, ◌∙◌
+
+-- The value at either XOR source, determined from the initial state.
+-- SET supplies it whenever the two addresses coincide.
+abbrev pub select : Mem → ℕ → verifier-E → ℕ → Word
+select m d k i = elim (ℕ_discrete d i) [
+  | yes _ ↦ (k.c0, k.c1, k.c2)
+  | no _ ↦ value (view m) i
+]
+
+pub updated : (m : Mem) (d : ℕ) (k : verifier-E) (i : ℕ) →
+    ready m d → Initialized m i →
+    Initialized (afterSet m d k) i × (value (view (afterSet m d k)) i ≡ select m d k i)
+updated m d k i valid init = elim (ℕ_discrete d i) [
+  | yes same ↦ grind (get_or-set_same, length-set)
+  | no other ↦ grind (get_or-set-ne)
+]
+
+abbrev pub Combined : Mem → ℕ → verifier-E → ℕ → ℕ → ℕ → ℕ → Image → Type 0
+Combined m d k a b c n image =
+    (d < 2 ^ 28) × Legal a b c × Consistent n (view m) image ×
+    (image d ≡ (k.c0, k.c1, k.c2)) × (image a ≡ select m d k a) × (image b ≡ select m d k b) ×
+    (image c ≡ xor (image a) (image b))
+
+-- The second dispatch receives SET's memory, updated visit counters,
+-- unchanged frame, incremented program counter and incremented step count.
+pub set-xor-correct : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    XorReady (afterSet m (fp + o) k) a b c → Initialized m a → Initialized m b →
+    Pair m sr xr log pc fp o k a b c steps out post sr' xr' log' →
+    (n : ℕ) → fp + o < n → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 2, fp, steps + 2)) × Consistent n (view post) image) ↔
+    Combined m (fp + o) k a b c n image
+set-xor-correct m sr xr log pc fp o k a b c steps out post sr' xr' log'
+    valid safe init-a init-b pair n fits-d fits image =
+  let d = fp + o in
+  let mid = afterSet m d k in
+  let first = set-correct m sr pc fp o k steps (visits log pc) in
+  elim pair [
+    | inl stop ↦
+      let impossible = first out post sr' valid stop.1 n image in
+      (λ h. absurd (grind only (stop.0, h.0)),
+       λ h. absurd (grind only (stop.0, (impossible.1 (h.0, fits-d, h.2, h.3)).0)))
+    | inr both ↦
+      let assigned = first (Ok (pc + 1, fp, steps + 1)) mid sr' valid both.0 n image in
+      let legal : d < 2 ^ 28 = grind only both.0 in
+      let left = updated m d k a (valid legal) init-a in
+      let right = updated m d k b (valid legal) init-b in
+      let computed = xor-correct mid xr (pc + 1) fp a b c (steps + 1) (visits (fetch log pc) (pc + 1))
+          out post xr' safe left.0 right.0 both.1 n fits image in
+      (λ h.
+         let facts = computed.0 (grind only h.0, h.1) in
+         let start = assigned.0 (refl, fits-d, facts.1.0) in
+         (legal, facts.0, start.2, start.3, facts.1.1 ∙ left.1, facts.1.2 ∙ right.1, facts.1.3),
+       λ h.
+         let middle = (assigned.1 (h.0, fits-d, h.2, h.3)).2 in
+         let final = computed.1 (h.1, (middle, h.4 ∙ sym left.1, h.5 ∙ sym right.1, h.6)) in
+         (grind only final.0, final.1))
+  ]
+
+-- If SET supplies an operand or it was already assigned, the memory
+-- relation alone fixes this operand. No assumed zero is needed.
+abbrev pub Supplied : Mem → ℕ → ℕ → Type 0
+Supplied m d i = (i ≡ d) ⊎ ((cell m i).state ≡ Written)
+
+pub supplied-value : (m : Mem) (d i : ℕ) (k : verifier-E) (n : ℕ) (image : Image) →
+    Supplied m d i → i < n → Consistent n (view m) image →
+    image d ≡ (k.c0, k.c1, k.c2) → image i ≡ select m d k i
+supplied-value m d i k n image supplied fits consistent set-value = elim (ℕ_discrete d i) [
+  | yes same ↦ grind
+  | no other ↦
+    let w = (cell m i).word in
+    let assigned : view m i ≡ Some (w.c0, w.c1, w.c2) = grind only (supplied, other) in
+    let known = consistent i fits (w.c0, w.c1, w.c2) assigned in
+    grind only (assigned, known, other)
+]
+
+-- The two ISA constraints on one fixed image, stated entirely in terms of
+-- the initial assignments, the SET immediate and the three XOR addresses.
+pub supplied-pair : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    XorReady (afterSet m (fp + o) k) a b c → Initialized m a → Initialized m b →
+    Supplied m (fp + o) a → Supplied m (fp + o) b →
+    Pair m sr xr log pc fp o k a b c steps out post sr' xr' log' →
+    (n : ℕ) → fp + o < n → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 2, fp, steps + 2)) × Consistent n (view post) image) ↔
+    ((fp + o < 2 ^ 28) × Legal a b c × Consistent n (view m) image ×
+        (image (fp + o) ≡ (k.c0, k.c1, k.c2)) × (image c ≡ xor (image a) (image b)))
+supplied-pair m sr xr log pc fp o k a b c steps out post sr' xr' log'
+    valid safe init-a init-b sa sb pair n fits-d fits image =
+  let checked = set-xor-correct m sr xr log pc fp o k a b c steps out post sr' xr' log'
+        valid safe init-a init-b pair n fits-d fits image in
+  (λ h.
+    let facts = checked.0 h in
+    (facts.0, facts.1, facts.2, facts.3, facts.6),
+   λ h. checked.1 (h.0, h.1, h.2, h.3,
+      supplied-value m (fp + o) a k n image sa fits.0 h.2 h.3,
+      supplied-value m (fp + o) b k n image sb fits.1 h.2 h.3, h.4))
+
+pub supplied-iff : (m : Mem) (d : ℕ) (k : verifier-E) (i : ℕ) → ready m d →
+    ((cell (afterSet m d k) i).state ≡ Written) ↔ Supplied m d i
+supplied-iff m d k i valid = elim (ℕ_discrete d i) [
+  | yes same ↦ grind (get_or-set_same, length-set)
+  | no other ↦ grind (get_or-set-ne)
+]
+
+-- No pre-existing diagnostic is erased. With an empty initial log, this
+-- characterizes exactly when these two instructions leave the log empty.
+pub pair-clean-iff : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) → XorReady (afterSet m (fp + o) k) a b c →
+    Pair m sr xr log pc fp o k a b c steps out post sr' xr' log' →
+    out ≡ Ok (pc + 2, fp, steps + 2) →
+    (post.unwritten_reads ≡ m.unwritten_reads) ↔ (Supplied m (fp + o) a × Supplied m (fp + o) b)
+pair-clean-iff m sr xr log pc fp o k a b c steps out post sr' xr' log' valid safe pair success =
+  elim pair [
+    | inl stop ↦ absurd (grind only (stop.0, success))
+    | inr both ↦
+      let pre = valid (grind only both.0) in
+      let clean = clean-iff (afterSet m (fp + o) k) xr (pc + 1) fp a b c (steps + 1)
+            (visits (fetch log pc) (pc + 1)) out post xr' safe both.1 (grind only success) in
+      let left = supplied-iff m (fp + o) k a pre in
+      let right = supplied-iff m (fp + o) k b pre in
+      (λ h. (left.0 (clean.0 h).0, right.0 (clean.0 h).1),
+       λ h. clean.1 (left.1 h.0, right.1 h.1))
+  ]
+
+-- Include the first write as well as both reads and the second write.
+pub pair-counts : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) → XorReady (afterSet m (fp + o) k) a b c →
+    Pair m sr xr log pc fp o k a b c steps out post sr' xr' log' →
+    out ≡ Ok (pc + 2, fp, steps + 2) → (i : ℕ) →
+    (cell post i).count ≡ (cell m i).count + hit i (fp + o) + hit i a + hit i b + hit i c
+pair-counts m sr xr log pc fp o k a b c steps out post sr' xr' log' valid safe pair success i =
+  elim pair [
+    | inl stop ↦ absurd (grind only (stop.0, success))
+    | inr both ↦
+      let set-count = write-count m (fp + o) i (encode k) (valid (grind only both.0)) in
+      let xor-count = counts (afterSet m (fp + o) k) xr (pc + 1) fp a b c (steps + 1)
+            (visits (fetch log pc) (pc + 1)) out post xr' safe both.1 (grind only success) i in
+      grind only (set-count, xor-count)
+  ]
+
+-- A failed SET cannot consume a second fetch or produce an XOR row.
+-- No precondition on the hypothetical operands of the second step is needed.
+pub stops-at-set : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    Pair m sr xr log pc fp o k a b c steps out post sr' xr' log' →
+    ¬ Continues m (fp + o) k →
+    ((out ≡ Err OutOfMemory) ⊎ (out ≡ Err Conflict)) ×
+    (post ≡ m) × (sr' ≡ sr) × (xr' ≡ xr) × (log' ≡ fetch log pc)
+stops-at-set m sr xr log pc fp o k a b c steps out post sr' xr' log' pair stop =
+  elim pair [
+    | inl failed ↦ (failed.0, grind only (failed.0, failed.1), grind only (failed.0, failed.1), failed.2, failed.3)
+    | inr both ↦ absurd (stop (grind only both.0))
+  ]

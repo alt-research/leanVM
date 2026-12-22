@@ -1,0 +1,118 @@
+from RattleGenerated.Prelude use
+    List, Some, Result, Ok, ℕ, inl, inr, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌, ◌↔◌
+from Rattle.leanisa.types use Mem, Fault, Xrow, Written
+from Rattle.leanisa.specs use
+    cell, empty, read, can_set, output, ready, Legal, XorReady, XorStep
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from native.Decide use ℕ_discrete
+from Rattle.leanisa.crate.proofs.Witness use Image, Memory, Consistent
+from Rattle.leanisa.crate.proofs.Refinement use view, limbs, after-set
+from Rattle.leanisa.crate.proofs.XorWitness use value, xor, Read, xor-iff, xor-conflict
+use Rattle.leanisa.crate.proofs.Witness as W
+
+-- The real executor zero-initializes unused cells. Only the two sources
+-- need this invariant to interpret a raw machine read as a logical read.
+abbrev pub Initialized : Mem → ℕ → Type 0
+Initialized m i = ((cell m i).state ≡ Written) ⊎ ((cell m i).word ≡ empty.word)
+
+pub read-value : (m : Mem) (i : ℕ) → Initialized m i →
+    limbs (cell m i).word ≡ value (view m) i
+read-value m i init = grind
+
+pub read-preserves-init : (m : Mem) (a b : ℕ) → ready m a → Initialized m b → Initialized (read m a) b
+read-preserves-init m a b valid init = elim (ℕ_discrete a b) [
+  | yes same ↦ grind (get_or-set_same)
+  | no different ↦ grind (get_or-set-ne)
+]
+
+pub read-step : (m : Mem) (i n : ℕ) → ready m i → Initialized m i → i < n →
+    Read n i (view m) (view (read m i))
+read-step m i n valid init fits = (
+    fits,
+    grind (read-value m i init),
+    grind (get_or-set_same, read-value m i init),
+    λ j _ other. grind (get_or-set-ne)
+  )
+
+abbrev pub Fits : ℕ → ℕ → ℕ → ℕ → Type 0
+Fits n a b c = (a < n) × (b < n) × (c < n)
+
+pub reads : (m : Mem) (n a b c : ℕ) →
+    XorReady m a b c → Legal a b c → Initialized m a → Initialized m b → Fits n a b c →
+    let first = read m a in
+    Read n a (view m) (view first) × Read n b (view first) (view (read first b)) ×
+    (limbs (output m a b) ≡ xor (value (view m) a) (value (view first) b))
+reads m n a b c valid legal init-a init-b fits =
+  let pre = valid legal in
+  let second = read-preserves-init m a b pre.0 init-b in
+  (read-step m a n pre.0 init-a fits.0, read-step (read m a) b n pre.1 second fits.1,
+   grind (read-value m a init-a, read-value (read m a) b second))
+
+-- The destination is checked against memory *after* both reads. This
+-- matters when a formerly unwritten source is also the destination.
+abbrev pub Possible : Mem → ℕ → ℕ → ℕ → Type 0
+Possible m a b c = can_set (cell (read (read m a) b) c) (output m a b)
+
+pub accepts-iff : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    XorStep m rows pc fp a b c steps visits out post rows' →
+    (out ≡ Ok (pc + 1, fp, steps + 1)) ↔ (Legal a b c × Possible m a b c)
+accepts-iff m rows pc fp a b c steps visits out post rows' transition = grind
+
+abbrev pub Equation : ℕ → Memory → ℕ → ℕ → ℕ → Image → Type 0
+Equation n before a b c image =
+  Consistent n before image × (image a ≡ value before a) × (image b ≡ value before b) ×
+  (image c ≡ xor (image a) (image b))
+
+pub xor-correct : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    XorReady m a b c → Initialized m a → Initialized m b →
+    XorStep m rows pc fp a b c steps visits out post rows' →
+    (n : ℕ) → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × Consistent n (view post) image) ↔
+    (Legal a b c × Equation n (view m) a b c image)
+xor-correct m rows pc fp a b c steps visits out post rows' valid init-a init-b transition n fits image =
+  let first = read m a in
+  let both = read first b in
+  let v = output m a b in
+  let old = cell both c in
+  elim transition [
+    | inl outside ↦ (λ h. absurd (grind only (outside.1, h.0)), λ h. absurd (outside.0 h.0))
+    | inr inside ↦ elim inside [
+      | inl clash ↦
+        let taken = reads m n a b c valid clash.0 init-a init-b fits in
+        let known : view both c ≡ Some (limbs old.word) = grind only (clash.1.0) in
+        let different : limbs old.word ≢ xor (value (view m) a) (value (view first) b) =
+              grind only (clash.1.1, taken.2) in
+        let impossible = xor-conflict n a b c (limbs old.word) (view m) (view first) (view both)
+              taken.0 taken.1 fits.2 known different image in
+        (λ h. absurd (grind only (clash.2, h.0)),
+         λ h. absurd (impossible h.1.0 h.1.1 h.1.2 h.1.3))
+      | inr ok ↦
+        let taken = reads m n a b c valid ok.0 init-a init-b fits in
+        let write : W.Step n c (xor (value (view m) a) (value (view first) b)) (view both) (view post) =
+              rw (← taken.2, ok.3) (after-set both c v (valid ok.0).2.0 ok.1 n fits.2) in
+        let agree = xor-iff n a b c (view m) (view first) (view both) (view post) taken.0 taken.1 write image in
+        (λ h. (ok.0, agree.0 h.1), λ h. (ok.2, agree.1 h.1))
+    ]
+  ]
+
+-- When both operands are assigned, the ISA equation alone suffices.
+-- No choice of defaults occurs in this statement.
+pub written-xor : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    XorReady m a b c → (cell m a).state ≡ Written → (cell m b).state ≡ Written →
+    XorStep m rows pc fp a b c steps visits out post rows' →
+    (n : ℕ) → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × Consistent n (view post) image) ↔
+    (Legal a b c × Consistent n (view m) image × (image c ≡ xor (image a) (image b)))
+written-xor m rows pc fp a b c steps visits out post rows' valid ha hb transition n fits image =
+  let checked = xor-correct m rows pc fp a b c steps visits out post rows'
+        valid (inl ha) (inl hb) transition n fits image in
+  (λ h.
+     let eqs = checked.0 h in
+     (eqs.0, eqs.1.0, eqs.1.3),
+   λ h.
+     let left = h.1 a fits.0 (value (view m) a) (grind only ha) in
+     let right = h.1 b fits.1 (value (view m) b) (grind only hb) in
+     checked.1 (h.0, (h.1, left, right, h.2)))

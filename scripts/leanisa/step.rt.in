@@ -21,7 +21,7 @@ pub struct Cell {
 }
 #[derive(Drop)]
 #[total]
-pub struct Mem { pub cells: Vec<Cell>, pub counts: u32 }
+pub struct Mem { pub cells: Vec<Cell>, pub counts: u32, pub unwritten_reads: Vec<u32> }
 
 #[total]
 pub fn run_at(base: u32, offset: u32, len: u32) -> Result<u32, Fault>
@@ -81,6 +81,14 @@ impl Mem {
         requires { specs.ready self.old cell }
         ensures { specs.Counted self.old cell v result self.new }
 @put_counted@
+
+    #[total]
+    pub fn read(&mut self, cell: u32) -> (F192, u32)
+        requires { specs.ready self.old cell }
+        ensures word { result.0 ≡ (specs.cell self.old cell).word }
+        ensures count { result.1 ≡ (specs.cell self.old cell).count }
+        ensures memory { self.new ≡ specs.read self.old cell }
+@read@
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +97,13 @@ pub struct Srow {
 }
 
 #[derive(Clone, Copy)]
-enum Table { Set }
+enum Table { Set, Xor }
+
+#[derive(Clone, Copy)]
+pub struct Xrow {
+    pub pc: u32, pub fp: u32,
+    pub ra: u32, pub rb: u32, pub rc: u32, pub bytecode_read: u32,
+}
 
 impl Mem {
     #[total]
@@ -108,6 +122,11 @@ impl F192 {
     pub const fn new(c0: u64, c1: u64, c2: u64) -> Self
         ensures { result ≡ record { c0 = c0; c1 = c1; c2 = c2 } }
 @new@
+
+    #[total]
+    fn add(self, rhs: Self) -> Self
+        ensures { result ≡ specs.sum self rhs }
+@add@
 }
 
 #[total]
@@ -145,5 +164,52 @@ pub mod dispatch {
         }
 @increment@
         Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn xor_step(
+        m: &mut Mem, xor: &mut Vec<Xrow>, bytecode_count: &mut [u32],
+        mut pc: u32, fp: u32, a: u32, b: u32, c: u32, mut steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length bytecode_count.old }
+        requires { length bytecode_count.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits bytecode_count.old pc ≤ steps }
+        requires { specs.XorReady m.old (fp + a) (fp + b) (fp + c) }
+        ensures visits { bytecode_count.new ≡ specs.fetch bytecode_count.old pc }
+        ensures transition {
+            specs.XorStep m.old xor.old pc fp (fp + a) (fp + b) (fp + c) steps
+                (specs.visits bytecode_count.old pc) result m.new xor.new
+        }
+    {
+@xor_fetch@
+@xor_dispatch@
+@xor_increment@
+        Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn set_xor(
+        m: &mut Mem, set: &mut Vec<Srow>, xor: &mut Vec<Xrow>, counts: &mut [u32],
+        pc: u32, fp: u32, o: u32, k: verifier::E, a: u32, b: u32, c: u32, steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length counts.old }
+        requires { length counts.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits counts.old pc ≤ steps }
+        requires { fp + o < 2 ^ 28 → specs.ready m.old (fp + o) }
+        requires {
+            specs.Continues m.old (fp + o) k →
+              (pc + 1 < length counts.old) × (steps + 1 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 1) ≤ steps) ×
+              specs.XorReady (specs.afterSet m.old (fp + o) k) (fp + a) (fp + b) (fp + c)
+        }
+        ensures {
+            specs.Pair m.old set.old xor.old counts.old pc fp o k (fp + a) (fp + b) (fp + c)
+                steps result m.new set.new xor.new counts.new
+        }
+    {
+        let (next, frame, done) = step(m, set, counts, pc, fp, o, k, steps)?;
+        xor_step(m, xor, counts, next, frame, a, b, c, done)
     }
 }

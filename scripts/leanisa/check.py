@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove SET_CONSTANT in the serial machine projection and run the checked example."""
+"""Prove serial SET, XOR and their composition, then run the checked examples."""
 
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from extract import HERE, source
+from extract import HERE, source, unique
 
 RATTLE_REV = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 LIBS = "core,os,access,global,alloc,heap,std"
@@ -29,8 +29,18 @@ def logic_args(root, cache, prefix=""):
         yield from ["--logic", f"{name}={root / paths[name] / 'src'}"]
 
 
-def antt(name):
-    return ["--antt", f"{name}.antt={HERE}/proofs/{name}.antt"]
+def proof_files(directory, reject):
+    for name in ("Lib", "Address", "Witness", "Refinement", "Budget", "XorWitness", "Xor", "Access", "Composition"):
+        path = HERE / f"proofs/{name}.antt"
+        if reject in STATEMENTS:
+            module, start, before, after, _ = STATEMENTS[reject]
+            if name == module:
+                header, statement = path.read_text().split(start)
+                if before not in statement:
+                    raise SystemExit(f"Missing control site for {reject}")
+                path = directory / f"{name}.antt"
+                path.write_text(header + start + statement.replace(before, after, 1))
+        yield from ["--antt", f"{name}.antt={path}"]
 
 
 def prove(root, cache, directory, code, reject=None):
@@ -52,20 +62,13 @@ def prove(root, cache, directory, code, reject=None):
     contracts, theorem, typing = (directory / f"leanisa.{ext}" for ext in ("contracts", "theorem", "typing"))
     subprocess.run([tool, "contracts", "--library-crates", LIBS, *crate, *interfaces,
                     "--antt", f"Lib.antt={HERE}/specs/Lib.antt", "--output", contracts, program], check=True)
-    refinement = HERE / "proofs/Refinement.antt"
-    if reject == "set-correct":
-        prefix, statement = refinement.read_text().split("pub set-correct :")
-        refinement = directory / "Refinement.antt"
-        statement = statement.replace("image (fp + o) ≡ (k.c0, k.c1, k.c2)",
-                                      "image (fp + o) ≡ (k.c2, k.c1, k.c0)", 1)
-        refinement.write_text(prefix + "pub set-correct :" + statement)
     check = [tool, "theorem", *crate, *interfaces, "--contracts", contracts,
-             *antt("Lib"), *antt("Address"), *antt("Witness"), "--antt", f"Refinement.antt={refinement}",
-             "--output", theorem, program]
+             *proof_files(directory, reject), "--output", theorem, program]
     if reject:
         result = subprocess.run(check, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if reject == "set-correct":
-            expected = ("expected type `image (fp + o) ≡ (k.c2, k.c1, k.c0)`", "Refinement.antt")
+        if reject in STATEMENTS:
+            module, _, _, _, error = STATEMENTS[reject]
+            expected = (error, f"{module}.antt")
         else:
             expected = (f"`{reject}` has goals", "goal returns")
         if result.returncode != 1 or not all(part in result.stdout for part in expected):
@@ -85,20 +88,44 @@ def prove(root, cache, directory, code, reject=None):
     subprocess.run([tool, "verdict", "--crate-name", "example", "--threads", "4",
                     *logic_args(root, cache, "linux_"), "--output", exe, *libraries, typing, example], check=True)
     subprocess.run([exe], check=True)
-    print(f"SET_CONSTANT: contracts, theorem, typing, verdict and example passed ({hashlib.sha256(exe.read_bytes()).hexdigest()})")
+    print(f"SET, XOR and SET + XOR: contracts, theorem, typing, verdict and examples passed ({hashlib.sha256(exe.read_bytes()).hexdigest()})")
 
 
-# Mutate the extracted code only. An error in parsing, compiling or running a tool is not a pass.
+# Change one site in a temporary copy. A parser or tool failure is not a pass.
+def change_function(code, function, original, altered):
+    name = function.split("-")[-1]
+    signature = unique(code, rf"^( *)(?:pub )?fn {name}\(")
+    start = signature.end()
+    end = code.index("\n" + signature.group(1) + "}", start)
+    body = code[start:end]
+    if body.count(original) != 1:
+        raise SystemExit(f"Expected a single control site for {original} in {name}")
+    return code[:start] + body.replace(original, altered) + code[end:]
+
+
 CONTROLS = [
     ("run_at", "<= u64::from(MAX_CELLS)", "< u64::from(MAX_CELLS)"),
     ("impl-Mem-store", "s == State::Written && c.word != v", "s == State::Written"),
     ("impl-Mem-bump", "c.count = count + 1;", "c.count = count;"),
     ("from_scalar", "F192::new(value.c0, value.c1, value.c2)", "F192::new(value.c2, value.c1, value.c0)"),
     ("dispatch-step", "at(fp, o)?", "at(0, o)?"),
+    ("dispatch-step", "bytecode_read,", "bytecode_read: 0,"),
     ("dispatch-step", "pc += 1;", "pc += 2;"),
-    ("dispatch-step", "                    bytecode_read,", "                    bytecode_read: 0,"),
+    ("impl-Mem-read", "if fresh {", "if !fresh {"),
+    ("impl-F192-add", "c2: self.c2 ^ rhs.c2", "c2: self.c2 ^ rhs.c1"),
+    ("dispatch-xor_step", "va.add(vb)", "va.add(va)"),
+    ("dispatch-xor_step", "let (vb, rb) = m.read(ab);", "let (vb, rb) = m.read(aa);"),
+    ("dispatch-xor_step", "rc,", "rc: rb,"),
+    ("dispatch-set_xor", "counts, next, frame, a, b, c, done", "counts, pc, frame, a, b, c, done"),
 ]
 
+STATEMENTS = {
+    "set-correct": ("Refinement", "pub set-correct :", "image (fp + o) ≡ (k.c0, k.c1, k.c2)",
+                    "image (fp + o) ≡ (k.c2, k.c1, k.c0)", "expected type `image (fp + o) ≡ (k.c2, k.c1, k.c0)`"),
+    "xor-iff": ("XorWitness", "pub xor-iff :", "image c ≡ xor (image a) (image b)",
+                "image c ≡ xor (image a) (image a)", "expected type"),
+    "supplied-pair": ("Composition", "pub supplied-pair :", "pc + 2", "pc + 1", "expected type"),
+}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -116,12 +143,12 @@ def main():
         tmp = Path(temp)
         prove(root, cache, tmp / "official", code)
         for index, (function, original, altered) in enumerate(CONTROLS):
-            if code.count(original) != 1:
-                raise SystemExit(f"Unexpected number of control sites for {original}")
-            prove(root, cache, tmp / f"control-{index}", code.replace(original, altered), function)
+            mutant = change_function(code, function, original, altered)
+            prove(root, cache, tmp / f"control-{index}", mutant, function)
             print(f"Rejected by {function}: {altered.strip()}")
-        prove(root, cache, tmp / "wrong-statement", code, "set-correct")
-        print("Rejected by set-correct: reversed limbs in the witness equation")
+        for name, (_, _, _, altered, _) in STATEMENTS.items():
+            prove(root, cache, tmp / name, code, name)
+            print(f"Rejected by {name}: {altered}")
     if args.rust:
         import check_rust
         check_rust.main()
