@@ -1,0 +1,10 @@
+-- The Rust dialect starts with an already collected vector, in any order.
+from Prim.Native.Nat use ℕ
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub Group : Type 0
+Group = ℕ × List ℕ
+
+abbrev pub Result : List Group → List Group → Type 0
+Result xs ys = xs ≡ ys

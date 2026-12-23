@@ -1,0 +1,74 @@
+pub mod Initial
+pub from Rattle.encoding.crate.proofs.Initial use emit-loop-word-init
+from RattleGenerated.Prelude use ThisTarget, ℕ
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.encoding.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌<◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use drains_first_by
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists, mapped, backwards, folds
+from Rattle.core.specs.Sequences.Slice.Chunks use Cutting, Cuts
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Steps
+from Rattle.encoding.specs use chunks, pack, step
+from native.List use length, take, drop
+from std.List use List, [], ◌∷◌, ◌++◌, map, foldl, foldl-append, reverse, reverse-cons, append_assoc, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Folding the reversed chunk puts its first position in the low lane.
+right : (xs : List ℕ) → foldl step 0 (reverse xs) ≡ pack xs
+right [] = refl
+right (p ∷ ps) =
+    ap (foldl step 0) (reverse-cons p ps)
+    ∙ foldl-append step 0 (reverse ps) [ p ]
+    ∙ ap (λ w. step w p) (right ps)
+
+split : (xs : List ℕ) → 0 < length xs → chunks xs ≡ take 4 xs ∷ chunks (drop 4 xs)
+split [] h = grind
+split (_ ∷ []) _ = refl
+split (_ ∷ _ ∷ []) _ = refl
+split (_ ∷ _ ∷ _ ∷ []) _ = refl
+split (_ ∷ _ ∷ _ ∷ _ ∷ _) _ = refl
+
+-- Each step of chunks(4) yields the corresponding piece of the list, including a short tail.
+fours : (it : Cutting ℕ) → it.size ≡ 4 →
+    Lists (Lifted {𝓁} Cuts) (λ x. x.now) it (chunks it.rest)
+fours it size = record {
+    Has = λ before xs. (before.size ≡ 4) × (xs ≡ chunks before.rest);
+    starts = (size, refl);
+    gives = λ before xs x after (sz, eq) next.
+      let (positive, first, (later, same)) = next.lower in
+      (chunks after.rest, (grind only (sz, same), refl), grind only (eq, sz, first, later, split before.rest positive));
+    ends = λ before xs after (sz, eq) next. grind only (eq, next.lower.0);
+}
+
+-- Vec::extend consumes the mapped iterator to exhaustion and appends all of its words.
+extended : {S : Type 0} {steps : Steps {𝓁} S ℕ} {source : S} {list : List ℕ}
+    (listing : Lists steps (λ x. x) source list) (outputs : List ℕ) {it : S} {pending : List ℕ}
+    → listing.Has it pending
+    → Drains steps it outputs
+    → map (λ x. x) outputs ≡ pending
+extended listing [] {it} {pending} has (last, done) = sym (listing.ends it pending last has done)
+extended listing (x ∷ xs) {it} {pending} has (next, gave, rest) =
+    let (_, later, split_off) = listing.gives it pending x next has gave in
+    ap (x ∷◌) (extended listing xs later rest) ∙ sym split_off
+
+pub emit-returns : needs.emit-returns-goal
+emit-returns it = (it.loop-word.invariant.0, it.loop-word.invariant.1, grind (append-nil, it.loop-word.invariant.2))
+
+pub emit-loop-word-preserved : needs.emit-loop-word-preserved-goal
+emit-loop-word-preserved it =
+    let (made, is, (xs, drains, added)) = it.extend.ensures.value in
+    let head : it.borrow-extend.new ≡ it.loop-word.out ++ [ it.in-Some.field-0.0 , length it.in-Some.field-0.1 ] =
+      grind (is, added, drains_first_by (λ x. x) made xs drains) in
+    let (made2, is2, (ys, dr, more)) = it.extend-2.ensures.value in
+    let parts = mapped pack (is2 ∙ it.map.ensures.value) (fours it.chunks.result grind)
+        (λ _ _ _ _ same called.
+          (called.lower.end-value ∙ same,
+           called.lower.self-returns
+           ∙ folds {h = step} called.lower.fold.ensures
+               (backwards called.lower.rev.ensures called.lower.iter.ensures) grind
+           ∙ right _)) in
+    let same_words = extended parts ys parts.starts dr in
+    let tail : it.borrow-extend-2.new ≡ it.borrow-extend.new ++ map pack (chunks it.in-Some.field-0.1) =
+      grind (same_words, more) in
+    (it.loop-word.invariant.0, it.loop-word.invariant.1, grind (head, tail, append_assoc, it.loop-word.invariant.2))

@@ -1,0 +1,21 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use nat_cmp
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Sequences.Sort use Sorts
+from native.List use length
+from std.List use List, Perm
+from std.Path use ◌≡◌
+
+abbrev pub Group : Type 0
+Group = ℕ × List ℕ
+
+abbrev pub Sorted : List Group → List Group → Type 0
+Sorted m xs = Sorts (λ x y. nat_cmp (length x.1) (length y.1)) (record { old = m; new = xs })
+
+-- In a tie, compare the words as unsigned integers.
+abbrev pub Canonical : List Group → Type 0
+Canonical xs = (i j : ℕ) (x y : Group) → i < j → HasAt xs i x → HasAt xs j y →
+    (length x.1 ≤ length y.1) × (length x.1 ≡ length y.1 → x.0 < y.0)
+
+abbrev pub Result : List Group → List Group → Type 0
+Result m xs = Perm m xs × (length xs ≡ length m) × Canonical xs

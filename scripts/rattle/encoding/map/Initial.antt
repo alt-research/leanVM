@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Initial {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.encoding.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use collects_all
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Less, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst
+from Rattle.core.specs.Traits.Iterator.Counted use WhileExact, drains_exact
+from Rattle.encoding.specs.Order use Canonical, Group, Sorted
+from Rattle.encoding.specs use Valid
+from Rattle.std.specs.Collections.BTree use Ascends, Each
+from native.List use length
+from std.List use List, [], ◌∷◌, append_assoc
+from std.Path use subst, ◌∙◌, ◌≡◌
+
+above : (a : ℕ) (xs : List Group) (i : ℕ) (x : Group) →
+    Each (λ (b : Group). nat_cmp a b.0 ≡ Less) xs → HasAt xs i x → a < x.0
+above _ [] _ _ _ at = absurd (grind only at)
+above a (b ∷ xs) zero x each at = grind only (each.0, at)
+above a (b ∷ xs) (suc i) x each at = above a xs i x each.1 at
+
+-- Read the map invariant at any two positions in the original list.
+by_key : (xs : List Group) (i j : ℕ) (x y : Group) →
+    Ascends nat_cmp xs → i < j → HasAt xs i x → HasAt xs j y → x.0 < y.0
+by_key [] _ _ _ _ _ _ at _ = absurd (grind only at)
+by_key (_ ∷ _) _ zero _ _ _ less _ _ = absurd (omega only less)
+by_key (a ∷ xs) zero (suc j) x y asc less left right =
+    grind only (left, above a.0 xs j y asc.0 right)
+by_key (_ ∷ xs) (suc i) (suc j) x y asc less left right =
+    by_key xs i j x y asc.1 (omega only less) left right
+
+-- A stable sort keeps the original order of keys with equal counts.
+canonical : {m xs : List Group} → Valid m → Sorted m xs → Canonical xs
+canonical {m} valid (sorted, (source, located, stable)) i j x y less left right =
+    (grind only (sorted i j x y less left right), λ equal.
+      by_key m (source i) (source j) x y valid.ascends
+        (stable i j x y less left right (grind only equal)) (located i x left) (located j y right))
+
+-- Collecting the entire map gives its entries in their original order.
+pub emit-loop-word-init : needs.emit-loop-word-init-goal
+emit-loop-word-init it =
+    let (all, exact, _) = it.into_iter.ensures.value in
+    let drains = collects_all (Lifted (WhileExact YieldsFirst)) it.into_iter.result _ it.collect-members.ensures.value in
+    let original = drains_exact {𝓁} it.into_iter.result it.collect-members.result exact drains ∙ all in
+    let before : it.deref_mut.result.old ≡ it.args.members = grind only (it.deref_mut.ensures.before, original) in
+    let after : it.deref_mut.result.new ≡ it.borrow-deref_mut.new = grind only (it.deref_mut.ensures.after) in
+    let sorted : Sorted it.args.members it.borrow-deref_mut.new =
+      subst (Sorted it.args.members) after
+        (subst (λ old. Sorted old it.deref_mut.result.new) before
+            (it.sort_by_key.ensures.sorts (λ x. length x.1) grind)) in
+    (it.borrow-deref_mut.new, (grind only (before, after, it.sort_by_key.ensures.permutes),
+     grind only (before, after, it.deref_mut.range-last_length),
+     canonical it.requires sorted), grind (append_assoc))

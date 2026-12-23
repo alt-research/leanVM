@@ -1,0 +1,33 @@
+pub mod Order
+pub from Rattle.encoding.specs.Order use Group, Result
+from native.List use length
+from RattleGenerated.Prelude use List, bit_or, ℕ, ◌*◌, ◌%◌, ◌^◌
+from std.List use [], ◌∷◌, ◌++◌, foldr, map
+from std.Path use ◌≡◌
+from Rattle.core.specs.Traits.Cmp use nat_cmp
+from Rattle.std.specs.Collections.BTree use IsValid
+
+-- The grouped map must have strictly ascending keys.
+abbrev pub Valid : List Group → Type 0
+Valid members = IsValid nat_cmp members
+
+abbrev pub step : ℕ → ℕ → ℕ
+step w p = bit_or (w * 2 ^ 16 % 2 ^ 64) p
+
+abbrev pub pack : List ℕ → ℕ
+pack xs = foldr (λ p w. step w p) 0 xs
+
+abbrev pub chunks : List ℕ → List (List ℕ)
+chunks [] = []
+chunks (x ∷ []) = [ [ x ] ]
+chunks (x ∷ y ∷ []) = [ [ x , y ] ]
+chunks (x ∷ y ∷ z ∷ []) = [ [ x , y , z ] ]
+chunks (x ∷ y ∷ z ∷ w ∷ xs) = [ x , y , z , w ] ∷ chunks xs
+
+abbrev pub rows : List Group → List ℕ
+rows [] = []
+rows ((key, at) ∷ xs) = key ∷ length at ∷ (map pack (chunks at) ++ rows xs)
+
+-- Keep the chosen permutation as a witness throughout the output loop.
+abbrev pub Encoded : List Group → List ℕ → List ℕ → Type 0
+Encoded m before after = (xs : List Group) × Result m xs × (after ≡ before ++ (length xs ∷ rows xs))
