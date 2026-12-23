@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.prepared.crate.needs {𝓁} as needs
+from Rattle.prepared.specs use History, start, append
+from Rattle.members.specs use Result
+from Rattle.core.specs.Sequences.Slice.Chunks use Cuts
+from native.List use length, take, drop
+from std.List use ◌++◌, ◌∷◌, []
+from std.Path use subst, sym, ap, ◌∙◌, ◌≡◌
+
+-- Before the first block all input remains and only the header has been written.
+pub prepare-loop-block-init : needs.prepare-loop-block-init-goal
+prepare-loop-block-init it =
+    (grind, subst (History it.args.bytecode.now it.args.digest it.chunks.result.rest)
+       (sym it.header-out.ensures.words)
+       (subst (λ rest. History it.args.bytecode.now it.args.digest rest (it.args.digest ++ [ length it.args.bytecode.now ]))
+        (sym it.chunks.ensures.value.1) start))
+
+-- Cuts fixes both the block lent to grouped and the rest for the next step.
+pub prepare-loop-block-preserved : needs.prepare-loop-block-preserved-goal
+prepare-loop-block-preserved it =
+    let remaining = it.loop-block.block-iterator.rest in
+    let (pos, chunk, (rest, size)) =
+      subst (λ a. Cuts it.loop-block.block-iterator a it.borrow-next.new)
+        it.in-Some.is it.next.ensures.value.lower in
+    let step = it.loop-block.invariant.0 in
+    let eq = chunk ∙ ap (λ n. take n remaining) step in
+    let done = append remaining it.loop-block.out it.borrow-emit.new it.grouped-groups.result
+        it.loop-block.invariant.1 pos
+        (subst (λ block. Result block it.grouped-groups.result) eq it.grouped-groups.ensures.value)
+        it.emit.ensures.value in
+    (size ∙ step, subst (λ suffix. History it.args.bytecode.now it.args.digest suffix it.borrow-emit.new)
+        (sym (rest ∙ ap (λ n. drop n remaining) step)) done)

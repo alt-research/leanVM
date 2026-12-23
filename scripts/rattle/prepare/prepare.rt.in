@@ -1,0 +1,14 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+@block_log@
+
+#[total]
+pub fn prepare(bytecode: &[u64], digest: [u64; 4]) -> Vec<u64>
+    requires { 9 + 8 * length bytecode.now < 2 ^ 64 }
+    ensures { specs.History bytecode.now digest [] result }
+{
+    let mut out = native_vm::header(bytecode, digest);
+@loop@
+        let groups = members::grouped(block);
+        encoding::emit(&mut out, groups);
+@finish@

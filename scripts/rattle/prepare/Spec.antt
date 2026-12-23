@@ -1,0 +1,16 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use length, take, drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.members.specs use Members, Result
+from Rattle.encoding.specs use Encoded
+
+-- The indices are the unread bytecode and the words written so far. Each
+-- step consumes exactly the next nonempty slice, possibly a short last one.
+pub data History (program digest : List ℕ) : List ℕ → List ℕ → Type 0 where
+    start : History program digest program (digest ++ [ length program ])
+    append : (rest before after : List ℕ) (m : Members)
+        → History program digest rest before
+        → 0 < length rest
+        → Result (take 8192 rest) m
+        → Encoded m before after
+        → History program digest (drop 8192 rest) after

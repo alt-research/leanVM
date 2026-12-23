@@ -1,0 +1,21 @@
+// Run the checked traversal with the digest computed by the pinned hosted hash code.
+mod data;
+mod keccak;
+use std::io;
+
+@callback@
+
+fn main() -> io::Result<()> {
+    for line in io::stdin().lines() {
+        let words: Vec<u64> = line?
+            .split_whitespace()
+            .map(|s| s.parse().expect("decimal word"))
+            .collect();
+        let bytecode = &words[..];
+        assert!(bytecode.len() <= 2_305_843_009_213_693_950);
+        let n = bytecode.len();
+        let digest = @request@;
+        println!("{:?}", prepared::prepare(bytecode, digest));
+    }
+    Ok(())
+}
