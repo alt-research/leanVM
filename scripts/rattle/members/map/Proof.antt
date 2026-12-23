@@ -1,0 +1,98 @@
+pub mod Membership
+from RattleGenerated.Prelude use ThisTarget, cond, eqb, not, usize_bits, ℕ
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use suc, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use nat_total
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Enumerating, Enumerates, YieldsFirstRef, Lifted
+use Rattle.members.crate.needs {𝓁} as needs
+from Rattle.members.specs use Holds, Added, Members, positions, get
+from Rattle.std.specs.Collections.BTree use entries, IsValid
+from Rattle.std.specs.Collections.Entries use map_of
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev State : Type 0
+State = Enumerating (List ℕ)
+
+-- An enumerated word advances the count even if the filter skips it.
+advance : {block : List ℕ} {before after : State} {m n : Members} (x : ℕ × RefValue ℕ)
+    → length block < 2 ^ usize_bits
+    → Holds block m before
+    → Enumerates (Lifted {𝓁} YieldsFirstRef) before (some x) after
+    → IsValid nat_cmp n
+    → ((q : ℕ) → get n q ≡ cond (not (eqb x.1.now 0))
+        (cond (is_eq (nat_cmp q x.1.now)) (some (positions (get m q) ++ [ x.0 ])) (get m q)) (get m q))
+    → Holds block n after
+advance {block} {before} {after} {m} {n} x fits held step valid moved =
+    let size = ap length step.0.lower in
+    let forward : after.count ≡ suc before.count = grind only (fits, held.0, size, step.2) in
+    (omega only (held.0, forward, size), valid,
+      λ q. grind_qf only (held.2 q, step.0.lower, step.1, forward, moved q))
+
+-- The final call to next can pass over trailing zeros before returning None.
+pub grouped-returns : needs.grouped-returns-goal
+grouped-returns it =
+    let (rest, f, _, runs, stop) = it.next.ensures.value in
+    let fits : length it.args.block.now < 2 ^ usize_bits = grind in
+    let kept = runs_keep _ _ _ _ _ (λ state _ _. Holds it.args.block.now it.loop-position.members state)
+        it.loop-position.invariant
+        (λ _ _ _ x _ _ _ h step turn.
+          advance x fits h step h.1 (λ q. grind only turn)) runs in
+    elim stop [
+      | inl end ↦ (kept.1, λ q. grind only (kept.2 q, end.0.0.lower.0))
+      | inr hit ↦ absurd (grind only (hit.2, it.in-None.is))
+    ]
+
+-- Skipped words never increase the remainder. A returned word strictly decreases it.
+pub grouped-loop-position-smaller : needs.grouped-loop-position-smaller-goal
+grouped-loop-position-smaller it =
+    let (rest, f, _, runs, stop) = it.next.ensures.value in
+    let kept = runs_keep _ _ _ _ _
+        (λ state _ _. length state.source ≤ length it.loop-position.position-iterator.source.source) grind
+        (λ _ _ _ x _ _ _ h step turn. grind only (h, ap length step.0.lower)) runs in
+    elim stop [
+      | inl end ↦ absurd (grind only (it.in-Some.is, end.1.lower.0))
+      | inr (x, step, test) ↦ grind only (kept, ap length step.0.lower)
+    ]
+
+-- or_default lends the existing vector or a new empty one.
+start : (o : Option (List ℕ)) (xs : List ℕ)
+    → (o ≡ none → xs ≡ [])
+    → ((ys : List ℕ) → o ≡ some ys → xs ≡ ys)
+    → xs ≡ positions o
+start none _ empty _ = empty refl
+start (some ys) _ _ found = found ys refl
+
+pub grouped-loop-position-preserved : needs.grouped-loop-position-preserved-goal
+grouped-loop-position-preserved it =
+    let (rest, f, _, runs, stop) = it.next.ensures.value in
+    let fits : length it.args.block.now < 2 ^ usize_bits = grind in
+    let kept = runs_keep _ _ _ _ _ (λ state _ _. Holds it.args.block.now it.loop-position.members state)
+        it.loop-position.invariant
+        (λ _ _ _ x _ _ _ h step turn.
+          advance x fits h step h.1 (λ q. grind only turn)) runs in
+    -- After skipping zeros, push the returned index under its word. All other queries keep their values.
+    let word = it.in-Some.field-0.1.now in
+    let gives = it.or_default.ensures.value word it.entry.ensures.is_for in
+    let begin = start (get (map_of it.entry.result).old word)
+        it.or_default.result.old gives.if_absent gives.if_present in
+    let alters = gives.alters in
+    let changed : Added it.loop-position.members it.borrow-entry.new word it.in-Some.field-0.0 =
+      λ q. let finds =
+             lookup-inserted nat_total word it.or_default.result.new q (entries (map_of it.entry.result).old)
+               (alters.0).0.ascends in
+           grind (finds, alters.1, it.push.ensures.value, it.entry.ensures.lends, begin) in
+    elim stop [
+      | inl end ↦ absurd (grind only (it.in-Some.is, end.1.lower.0))
+      | inr (x, step, test) ↦
+        advance x fits kept step (grind only (alters.0.1, it.entry.ensures.lends))
+          (λ q. grind only (changed q, test, it.in-Some.is))
+    ]

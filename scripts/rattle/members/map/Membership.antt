@@ -1,0 +1,73 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from native.List use get_or
+from Rattle.members.specs use positions, scan, get, Members, Result
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from native.Bool use eqb
+from std.Bool use Bool, false, true, not, cond, ◌&&◌
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- An independent description, in block order, with no accumulator or tree.
+abbrev pub indices : List ℕ → ℕ → ℕ → List ℕ
+indices [] _ _ = []
+indices (x ∷ xs) i q =
+    let rest = indices xs (suc i) q in
+    cond (not (eqb q 0) && eqb q x) (i ∷ rest) rest
+
+abbrev extend : Option (List ℕ) → List ℕ → Option (List ℕ)
+extend old [] = old
+extend old (i ∷ xs) = some (positions old ++ (i ∷ xs))
+
+step : (old : Option (List ℕ)) (i : ℕ) (xs : List ℕ) →
+    extend (some (positions old ++ [ i ])) xs ≡ extend old (i ∷ xs)
+step old i [] = refl
+step old i (x ∷ xs) = ap some (append_assoc (positions old) [ i ] (x ∷ xs))
+
+matches : (x q : ℕ) → (not (eqb x 0) && is_eq (nat_cmp q x)) ≡ (not (eqb q 0) && eqb q x)
+matches x q = grind
+
+one : (old : Option (List ℕ)) (i : ℕ) (xs : List ℕ) (keep same : Bool) →
+    extend (cond keep (cond same (some (positions old ++ [ i ])) old) old) xs
+      ≡ extend old (cond (keep && same) (i ∷ xs) xs)
+one _ _ _ false _ = refl
+one _ _ _ true false = refl
+one old i xs true true = step old i xs
+
+by_scan : (xs : List ℕ) (i q : ℕ) (old : Option (List ℕ)) →
+    scan xs i q old ≡ extend old (indices xs i q)
+by_scan [] _ _ _ = refl
+by_scan (x ∷ xs) i q old =
+    let rest = indices xs (suc i) q in
+    by_scan xs (suc i) q _
+      ∙ one old i rest (not (eqb x 0)) (is_eq (nat_cmp q x))
+      ∙ ap (λ test. extend old (cond test (i ∷ rest) rest)) (matches x q)
+
+pub lookup_indices : (block : List ℕ) (m : Members) → Result block m → (q : ℕ) →
+    get m q ≡ extend none (indices block 0 q)
+lookup_indices block m result q = result.1 q ∙ by_scan block 0 q none
+
+abbrev pub count : ℕ → List ℕ → ℕ
+count _ [] = 0
+count j (i ∷ is) = cond (eqb j i) (suc (count j is)) (count j is)
+
+earlier : (xs : List ℕ) (i q j : ℕ) → j < i → count j (indices xs i q) ≡ 0
+earlier [] _ _ _ _ = refl
+earlier (x ∷ xs) i q j before = grind (earlier xs (suc i) q j (omega))
+
+at_offset : (xs : List ℕ) (i q j : ℕ) →
+    count (i + j) (indices xs i q) ≡ cond (not (eqb q 0) && eqb q (get_or xs j 0)) 1 0
+at_offset [] i q j = grind
+at_offset (x ∷ xs) i q zero = grind (earlier xs (suc i) q i (omega))
+at_offset (x ∷ xs) i q (suc j) = grind (at_offset xs (suc i) q j)
+
+fresh : (is : List ℕ) → positions (extend none is) ≡ is
+fresh [] = refl
+fresh (_ ∷ _) = refl
+
+-- Reading beyond the end gives zero. Zero can never match a group key.
+pub exact_count : (block : List ℕ) (m : Members) → Result block m → (q j : ℕ) →
+    count j (positions (get m q)) ≡ cond (not (eqb q 0) && eqb q (get_or block j 0)) 1 0
+exact_count block m result q j =
+    ap (count j) (ap positions (lookup_indices block m result q) ∙ fresh (indices block 0 q))
+      ∙ (grind only (at_offset block 0 q j))

@@ -1,0 +1,42 @@
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Enumerating
+from Rattle.std.specs.Collections.BTree use BTreeMap, IsValid, lookup
+from RattleGenerated.Prelude use eqb, not
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Members : Type 0
+Members = BTreeMap ℕ (List ℕ)
+
+abbrev pub get : Members → ℕ → Option (List ℕ)
+get members q = lookup (nat_cmp q) members
+
+abbrev pub positions : Option (List ℕ) → List ℕ
+positions none = []
+positions (some xs) = xs
+
+abbrev pub Added : Members → Members → ℕ → ℕ → Type 0
+Added old new word position = (q : ℕ) →
+    get new q ≡ cond (is_eq (nat_cmp q word)) (some (positions (get old word) ++ [ position ])) (get old q)
+
+-- For one query, scan the words from index i. Keep absence distinct from an empty list.
+abbrev pub scan : List ℕ → ℕ → ℕ → Option (List ℕ) → Option (List ℕ)
+scan [] _ _ prev = prev
+scan (x ∷ xs) i q prev =
+    scan xs (suc i) q
+       (cond (not (eqb x 0))
+          (cond (is_eq (nat_cmp q x)) (some (positions prev ++ [ i ])) prev) prev)
+
+abbrev pub Result : List ℕ → Members → Type 0
+Result block m = IsValid nat_cmp m × ((q : ℕ) → get m q ≡ scan block 0 q none)
+
+-- Completing the unread suffix gives the same answer as scanning the entire block.
+abbrev pub Holds : List ℕ → Members → Enumerating (List ℕ) → Type 0
+Holds block m it =
+    (it.count + length it.source ≡ length block)
+    × IsValid nat_cmp m
+    × ((q : ℕ) → scan it.source it.count q (get m q) ≡ scan block 0 q none)
