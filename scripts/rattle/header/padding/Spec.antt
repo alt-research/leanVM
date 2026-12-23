@@ -1,0 +1,37 @@
+from Prim.Native.Nat use bit_xor, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from Rattle.core.specs.Traits.Iterator use Enumerating, Counting, Lending
+from native.List use get_or, set, length
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub inject : List ℕ → ℕ → ℕ → List ℕ
+inject xs i mask = set xs i (bit_xor (get_or xs i 0) mask)
+
+-- The two XORs can both affect lane 16. The second uses the updated state.
+abbrev pub pad : List ℕ → ℕ → List ℕ
+pad xs len = inject (inject xs ((len % 136) / 8) (2 ^ (8 * (len % 8)))) 16 0x8000000000000000
+
+abbrev pub digest : List ℕ → List ℕ
+digest xs = [ get_or xs 0 0 , get_or xs 1 0 , get_or xs 2 0 , get_or xs 3 0 ]
+
+-- Absorption covers the 17 rate lanes. Positions beyond the input words contribute zero.
+abbrev pub Absorbed : List ℕ → List ℕ → List ℕ → ℕ → Type 0
+Absorbed old new xs block = (k : ℕ) → k < 17 →
+    get_or new k 0 ≡ bit_xor (get_or old k 0) (get_or xs (17 * block + k) 0)
+
+abbrev pub Cursor : Type 0
+Cursor = Enumerating (Counting (Lending ℕ))
+
+-- At a given cursor, describe the lanes left to visit using offsets from that cursor.
+abbrev pub Suffix : Cursor → List ℕ → ℕ → Type 0
+Suffix it xs block =
+    (j : ℕ) → it.count + j < 17 →
+      get_or it.source.source.rest.new j 0 ≡
+        bit_xor (get_or it.source.source.rest.old j 0) (get_or xs (17 * block + (it.count + j)) 0)
+
+-- The remaining suffix contract suffices to recover every result from the start.
+abbrev pub Holds : Cursor → Cursor → List ℕ → ℕ → Type 0
+Holds start it xs block =
+    (it.count + it.source.count ≡ 17)
+    × (it.count + length it.source.source.rest.old ≡ 25)
+    × (Suffix it xs block → Suffix start xs block)

@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use with_elements as default_tactic
+use Rattle.padding.crate.needs {𝓁} as needs
+from Rattle.padding.specs use Suffix, inject, pad
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌+◌, ◌*◌
+from std.List use List
+from std.Path use ◌≡◌
+
+pub absorb-returns : needs.absorb-returns-goal
+absorb-returns it k hk =
+    let rest : Suffix it.loop-k.k-iterator it.args.words.now (it.args.len / 136) = grind in
+    let done = it.loop-k.invariant.2 rest k (grind only (hk, it.enumerate.ensures.value)) in
+    grind only (done, it.iter_mut.ensures.value, it.take.ensures.value, it.enumerate.ensures.value)
+
+pub full-returns : needs.full-returns-goal
+full-returns it k hk =
+    let rest : Suffix it.loop-k.k-iterator it.args.words.now it.args.block = grind in
+    let done = it.loop-k.invariant.2 rest k (grind only (hk, it.enumerate.ensures.value)) in
+    grind only (done, it.iter_mut.ensures.value, it.take.ensures.value, it.enumerate.ensures.value)
+
+-- A nine-byte tag plus whole words always ends one byte into its last lane.
+pub program_pad : (state : List ℕ) (n : ℕ) →
+    pad state (9 + 8 * n) ≡ inject (inject state ((n + 1) % 17) 0x100) 16 0x8000000000000000
+program_pad state n = grind

@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.padding.crate.given use absorb-given, full-given
+from Rattle.padding.specs use Holds
+from Prim.Native.Nat use ◌/◌
+
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+    loop-k = λ it. Holds it.k-iterator-initial it.k-iterator it.args.words.now (it.args.len / 136);
+}
+
+abbrev pub full {𝓁} : full-given {𝓁, _}
+full = record {
+    loop-k = λ it. Holds it.k-iterator-initial it.k-iterator it.args.words.now it.args.block;
+}
