@@ -1,0 +1,168 @@
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from native.Decide use ℕ_discrete
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.leanisa.specs use read, Pair
+from Rattle.leanisa.crate.proofs.Composition use supplied-iff
+from RattleGenerated.Prelude use
+    List, Ok, Result, ℕ, refl, inl, inr, ◌+◌, ◌<◌, ◌^◌, ◌≡◌, ◌↔◌
+from Rattle.leanisa.types use Mem, Fault, Srow, Xrow, Written, verifier-E
+from Rattle.leanisa.specs use
+    cell, ready, visits, fetch, afterSet, afterXor, recovered, blocked,
+    Legal, XorReady, MulReady, Triple, PrefixOK
+from Rattle.leanisa.crate.proofs.Witness use Image, Consistent
+from Rattle.leanisa.crate.proofs.Refinement use view
+from Rattle.leanisa.crate.proofs.XorWitness use value, xor
+from Rattle.leanisa.crate.proofs.Xor use Initialized, Fits
+from Rattle.leanisa.crate.proofs.Composition use Combined, Supplied, set-xor-correct, supplied-pair
+from Rattle.leanisa.crate.proofs.Mul use pending, times, mul-correct, written-mul
+from Rattle.leanisa.crate.proofs.MulWitness use Agrees
+
+-- The tentative memory after the prefix is computed entirely from the
+-- input. It is consumed only on the branch where both dispatches succeed.
+abbrev pub prefixMem : Mem → ℕ → verifier-E → ℕ → ℕ → ℕ → Mem
+prefixMem m d k x y z = afterXor (afterSet m d k) x y z
+
+abbrev pub Conditions : Mem → ℕ → verifier-E → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Image → Type 0
+Conditions m d k x y z a b c n image =
+    let mid = prefixMem m d k x y z in
+    let start = recovered mid a b c in
+    Combined m d k x y z n image × Legal a b c × (¬ blocked mid a b c) ×
+    Agrees (pending mid a b c) image ×
+    (image a ≡ value (view start) a) × (image b ≡ value (view start) b) ×
+    (image c ≡ times (image a) (image b))
+
+-- The forward direction extracts all three constraints from a successful
+-- execution. In reverse, the same image must respect both reads and the
+-- operand chosen by inference, if any.
+pub set-xor-mul-correct : (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' mr' : List Xrow) (log' : List ℕ) →
+    let mid = prefixMem m (fp + o) k x y z in
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    XorReady (afterSet m (fp + o) k) x y z → Initialized m x → Initialized m y →
+    MulReady mid a b c → Initialized mid a → Initialized mid b →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    (n : ℕ) → fp + o < n → Fits n x y z → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 3, fp, steps + 3)) × Consistent n (view post) image) ↔
+    Conditions m (fp + o) k x y z a b c n image
+set-xor-mul-correct m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log'
+    valid safe ix iy allowed ia ib run n hd hx hm image =
+  let mid = prefixMem m (fp + o) k x y z in
+  let twice = fetch (fetch log pc) (pc + 1) in
+  let pair = set-xor-correct m sr xr log pc fp o k x y z steps in
+  elim run [
+    | inl stopped ↦
+      let impossible = pair out post sr' xr' log' valid safe ix iy stopped.1 n hd hx image in
+      (λ h. absurd (grind only (stopped.0, h.0)),
+       λ h. absurd (grind only (stopped.0, (impossible.1 h.0).0)))
+    | inr both ↦
+      let prior = pair (Ok (pc + 2, fp, steps + 2)) mid sr' xr' twice valid safe ix iy both.0 n hd hx image in
+      let final = mul-correct mid mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2))
+            out post mr' allowed ia ib both.1 n hm image in
+      (λ h.
+         let eqs = final.0 (grind only h.0, h.1) in
+         (prior.0 (refl, eqs.2.0), eqs.0, eqs.1, eqs.2.1, eqs.2.2, eqs.2.3, eqs.2.4),
+       λ h.
+         let prefix = (prior.1 h.0).1 in
+         let done = final.1 (h.1, h.2, (prefix, h.3, h.4, h.5, h.6)) in
+         (grind only done.0, done.1))
+  ]
+
+-- A factor may come from the original memory, SET, or the XOR output.
+abbrev pub Factor : Mem → ℕ → ℕ → ℕ → Type 0
+Factor m d z i = (i ≡ z) ⊎ Supplied m d i
+
+preserve-written : (m : Mem) (a i : ℕ) →
+    ready m a → (cell m i).state ≡ Written → (cell (read m a) i).state ≡ Written
+preserve-written m a i access old = elim (ℕ_discrete a i) [
+  | yes same ↦ grind (get_or-set_same, length-set)
+  | no other ↦ grind (get_or-set-ne)
+]
+
+factor-written : (m : Mem) (d : ℕ) (k : verifier-E) (x y z i : ℕ) →
+    ready m d → XorReady (afterSet m d k) x y z → Legal x y z → Factor m d z i →
+    (cell (prefixMem m d k x y z) i).state ≡ Written
+factor-written m d k x y z i valid safe legal factor =
+  let assigned = afterSet m d k in
+  let z-covered = (safe legal).2.0 in
+  elim (ℕ_discrete z i) [
+    | yes same ↦ grind (length-set, get_or-set_same)
+    | no other ↦
+        let before = (supplied-iff m d k i valid).1 (grind only (factor, other)) in
+        let still = preserve-written (read assigned x) y i (safe legal).1 (preserve-written assigned x i (safe legal).0 before) in
+        grind only (get_or-set-ne, still, other)
+  ]
+
+-- A successful SET/XOR prefix passed the effective-address checks.
+prefix-legal : (m : Mem) (sr : List Srow) (xr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z steps : ℕ) (post : Mem)
+    (sr' : List Srow) (xr' : List Xrow) (log' : List ℕ) →
+    Pair m sr xr log pc fp o k x y z steps (Ok (pc + 2, fp, steps + 2)) post sr' xr' log' →
+    (fp + o < 2 ^ 28) × Legal x y z
+prefix-legal m sr xr log pc fp o k x y z steps post sr' xr' log' pair =
+  elim pair [
+    | inl failed ↦ absurd (grind only failed.0)
+    | inr ok ↦ (grind only ok.0, grind only ok.1)
+  ]
+
+-- With supplied operands the only constraints on the common image
+-- are the three instruction equations and the initial assignments.
+pub supplied-triple : (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' mr' : List Xrow) (log' : List ℕ) →
+    let d = fp + o in
+    (d < 2 ^ 28 → ready m d) →
+    XorReady (afterSet m d k) x y z → Initialized m x → Initialized m y →
+    Supplied m d x → Supplied m d y → MulReady (prefixMem m d k x y z) a b c →
+    Factor m d z a → Factor m d z b →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    (n : ℕ) → d < n → Fits n x y z → Fits n a b c → (image : Image) →
+    ((out ≡ Ok (pc + 3, fp, steps + 3)) × Consistent n (view post) image) ↔
+    ((d < 2 ^ 28) × Legal x y z × Legal a b c × Consistent n (view m) image ×
+      (image d ≡ (k.c0, k.c1, k.c2)) × (image z ≡ xor (image x) (image y)) ×
+      (image c ≡ times (image a) (image b)))
+supplied-triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log'
+    valid safe ix iy sx sy allowed fa fb run n hd hx hm image =
+  let mid = prefixMem m (fp + o) k x y z in
+  let twice = fetch (fetch log pc) (pc + 1) in
+  let pair = supplied-pair m sr xr log pc fp o k x y z steps in
+  elim run [
+    | inl stop ↦
+      let impossible = pair out post sr' xr' log' valid safe ix iy sx sy stop.1 n hd hx image in
+      (λ h. absurd (grind only (stop.0, h.0)),
+       λ h.
+         let result = (impossible.1 (h.0, h.1, h.3, h.4, h.5)).0 in
+         absurd (grind only (stop.0, result)))
+    | inr both ↦
+      let prior = pair (Ok (pc + 2, fp, steps + 2)) mid sr' xr' twice valid safe ix iy sx sy both.0 n hd hx image in
+      let legal = prefix-legal m sr xr log pc fp o k x y z steps mid sr' xr' twice both.0 in
+      let factor = factor-written m (fp + o) k x y z in
+      let ha = factor a (valid legal.0) safe legal.1 fa in
+      let hb = factor b (valid legal.0) safe legal.1 fb in
+      let final = written-mul mid mr (pc + 2) fp a b c (steps + 2) (visits twice (pc + 2))
+            out post mr' allowed ha hb both.1 n hm image in
+      (λ h.
+         let last = final.0 (grind only h.0, h.1) in
+         let start = prior.0 (refl, last.1) in
+         (start.0, start.1, last.0, start.2, start.3, start.4, last.2),
+       λ h.
+         let middle = (prior.1 (h.0, h.1, h.3, h.4, h.5)).1 in
+         let done = final.1 (h.2, middle, h.6) in
+         (grind only done.0, done.1))
+  ]
+
+-- A failed prefix cannot emit a multiplication row or consume another fetch.
+pub stops-before-mul : (m : Mem) (sr : List Srow) (xr mr : List Xrow) (log : List ℕ)
+    (pc fp o : ℕ) (k : verifier-E) (x y z a b c steps : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (sr' : List Srow) (xr' mr' : List Xrow) (log' : List ℕ) →
+    Triple m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' →
+    ¬ PrefixOK m (fp + o) k x y z →
+    Pair m sr xr log pc fp o k x y z steps out post sr' xr' log' × (mr' ≡ mr)
+stops-before-mul m sr xr mr log pc fp o k x y z a b c steps out post sr' xr' mr' log' run failed =
+  elim run [
+    | inl stopped ↦ (stopped.1, stopped.2)
+    | inr both ↦ elim both.0 [
+      | inl bad ↦ absurd (grind only bad.0)
+      | inr ok ↦ absurd (failed (grind only (ok.0, ok.1)))
+    ]
+  ]

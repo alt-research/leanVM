@@ -1,0 +1,7 @@
+from Prim.Native.Nat use ℕ
+
+abbrev pub kmul_bits-size : ℕ → ℕ → ℕ → ℕ
+kmul_bits-size _ _ n = n
+
+abbrev pub sq_n-size : ℕ → ℕ → ℕ
+sq_n-size _ n = n

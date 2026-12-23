@@ -1,0 +1,56 @@
+from RattleGenerated.Prelude use List, Ok, inl, inr, ℕ, length, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌, ◌≢◌
+from Rattle.leanisa.types use Mem, F192, Linked, Srow, verifier-E
+from Rattle.leanisa.specs use cell, read, counted, filled, XorReady, Step, encode
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from native.Decide use ℕ_discrete
+
+-- Reserve k accesses before dispatch. Each read or counted write uses
+-- at most one of them even when several addresses coincide.
+abbrev pub Room : Mem → ℕ → ℕ → Type 0
+Room m i k = (i < length m.cells) × ((cell m i).state ≢ Linked) × ((cell m i).count + k < 2 ^ 32)
+
+pub room-from-steps : (m : Mem) (i steps : ℕ) →
+    i < length m.cells → (cell m i).state ≢ Linked →
+    steps < 2 ^ 27 → (cell m i).count ≤ 30 * steps → Room m i 4
+room-from-steps m i steps below free budget visits = (below, free, omega)
+
+pub read-room : (m : Mem) (a i k : ℕ) → Room m i (k + 1) → Room (read m a) i k
+read-room m a i k room = elim (ℕ_discrete a i) [
+  | yes same ↦ grind (length-set, get_or-set_same)
+  | no other ↦ grind (length-set, get_or-set-ne)
+]
+
+pub write-room : (m : Mem) (a i k : ℕ) (v : F192) →
+    Room m i (k + 1) → Room (counted (filled m a v) a) i k
+write-room m a i k v room = elim (ℕ_discrete a i) [
+  | yes same ↦ grind (length-set, get_or-set_same)
+  | no other ↦ grind (length-set, get_or-set-ne)
+]
+
+pub xor-ready : (m : Mem) (a b c : ℕ) →
+    Room m a 3 → Room m b 3 → Room m c 3 → XorReady m a b c
+xor-ready m a b c ha hb hc _ =
+  let second = read-room m a b 2 hb in
+  ( (ha.0, ha.1, omega ha.2),
+    (second.0, second.1, omega second.2),
+    read-room (read m a) b c 1 (read-room m a c 2 hc) )
+
+pub set-xor-ready : (m : Mem) (d a b c : ℕ) (v : F192) →
+    Room m a 4 → Room m b 4 → Room m c 4 → XorReady (counted (filled m d v) d) a b c
+set-xor-ready m d a b c v ha hb hc =
+  xor-ready (counted (filled m d v) d) a b c
+    (write-room m d a 3 v ha) (write-room m d b 3 v hb) (write-room m d c 3 v hc)
+
+-- Apply the bound directly to the postcondition of a successful SET.
+pub after-successful-set : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E)
+    (steps visits : ℕ) (post : Mem) (rows' : List Srow) (a b c : ℕ) →
+    Step m rows pc fp o k steps visits (Ok (pc + 1, fp, steps + 1)) post rows' →
+    Room m a 4 → Room m b 4 → Room m c 4 → XorReady post a b c
+after-successful-set m rows pc fp o k steps visits post rows' a b c transition ha hb hc =
+  elim transition [
+    | inl outside ↦ absurd (grind only outside.1)
+    | inr rest ↦ elim rest [
+      | inl clash ↦ absurd (grind only clash.2)
+      | inr ok ↦ rw ok.3 (set-xor-ready m (fp + o) a b c (encode k) ha hb hc)
+    ]
+  ]

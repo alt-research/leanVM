@@ -1,0 +1,60 @@
+from RattleGenerated.Prelude use
+    List, Ok, Result, ℕ, cond, eqb, ◌+◌, ◌≡◌, ◌↔◌
+from Rattle.leanisa.types use Mem, Fault, Xrow, Written, F192
+from Rattle.leanisa.specs use cell, read, ready, output, filled, counted, Legal, XorReady, XorStep
+from native.List use get_or-set_same, get_or-set-ne, length-set, lengths
+from native.Decide use ℕ_discrete
+
+-- Count occurrences, rather than distinct addresses. The reads precede
+-- the write, even when all three addresses are the same.
+abbrev pub hit : ℕ → ℕ → ℕ
+hit i j = cond (eqb i j) 1 0
+
+pub read-count : (m : Mem) (a i : ℕ) → ready m a →
+    (cell (read m a) i).count ≡ (cell m i).count + hit i a
+read-count m a i valid = elim (ℕ_discrete a i) [
+  | yes same ↦ grind (get_or-set_same)
+  | no other ↦ grind (get_or-set-ne)
+]
+
+pub write-count : (m : Mem) (c i : ℕ) (v : F192) → ready m c →
+    (cell (counted (filled m c v) c) i).count ≡ (cell m i).count + hit i c
+write-count m c i v valid = elim (ℕ_discrete c i) [
+  | yes same ↦ grind (get_or-set_same, length-set)
+  | no other ↦ grind (get_or-set-ne)
+]
+
+pub counts : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    XorReady m a b c → XorStep m rows pc fp a b c steps visits out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) → (i : ℕ) →
+    (cell post i).count ≡ (cell m i).count + hit i a + hit i b + hit i c
+counts m rows pc fp a b c steps visits out post rows' valid transition success i =
+  let legal : Legal a b c = grind only (transition, success) in
+  let pre = valid legal in
+  let at-a = read-count m a i pre.0 in
+  let at-b = read-count (read m a) b i pre.1 in
+  let at-c = write-count (read (read m a) b) c i (output m a b) pre.2 in
+  grind only (transition, success, at-a, at-b, at-c)
+
+-- A successful serial dispatch adds no diagnostic precisely when both
+-- operands were already assigned. The executor's log records a fresh
+-- repeated address only once.
+pub no-new-reads : (m : Mem) (a b : ℕ) → ready m a →
+    ((read (read m a) b).unwritten_reads ≡ m.unwritten_reads) ↔
+    (((cell m a).state ≡ Written) × ((cell m b).state ≡ Written))
+no-new-reads m a b valid = elim (ℕ_discrete a b) [
+  | yes same ↦ grind (lengths, get_or-set_same)
+  | no other ↦ grind (lengths, get_or-set-ne)
+]
+
+pub clean-iff : (m : Mem) (rows : List Xrow) (pc fp a b c steps visits : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Xrow) →
+    XorReady m a b c → XorStep m rows pc fp a b c steps visits out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) →
+    (post.unwritten_reads ≡ m.unwritten_reads) ↔
+    (((cell m a).state ≡ Written) × ((cell m b).state ≡ Written))
+clean-iff m rows pc fp a b c steps visits out post rows' valid transition success =
+  let legal : Legal a b c = grind only (transition, success) in
+  let same : post.unwritten_reads ≡ (read (read m a) b).unwritten_reads = grind only (transition, success) in
+  rw same (no-new-reads m a b (valid legal).0)

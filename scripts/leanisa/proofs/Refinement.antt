@@ -1,0 +1,153 @@
+from native.List use lengths, replicate, elements
+from RattleGenerated.Prelude use ◌++◌
+from RattleGenerated.Prelude use
+    List, None, Some, Result, Ok, Err, ℕ, length, inl, inr, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌, ◌≡◌, ◌≢◌, ◌⊎◌, ◌↔◌
+from Rattle.leanisa.types use
+    Mem, F192, Cell, Srow, Fault, Written, Unwritten, Linked, Conflict, verifier-E
+from Rattle.leanisa.specs use cell, empty, ready, filled, counted, can_set, encode, Step
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from Rattle.leanisa.crate.proofs.Witness use Memory, Image, Consistent, Word, set-iff
+use Rattle.leanisa.crate.proofs.Witness as W
+
+abbrev pub limbs : F192 → Word
+limbs v = (v.c0, v.c1, v.c2)
+
+-- This projection sees established cell values. It does not encode
+-- link constraints. The accessed cell must not be linked.
+abbrev pub view : Mem → Memory
+view m i =
+    let c = cell m i in
+    elim c.state [ Unwritten ↦ None | Linked ↦ None | Written ↦ Some (limbs c.word) ]
+
+pub after-set : (m : Mem) (i : ℕ) (v : F192) →
+    i < length m.cells → can_set (cell m i) v →
+    (n : ℕ) → i < n → W.Step n i (limbs v) (view m) (view (counted (filled m i v) i))
+after-set m i v below permitted n fits = (
+    fits,
+    grind,
+    grind (get_or-set_same, length-set),
+    λ j _ different. grind (get_or-set-ne)
+  )
+
+pub refines : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    Step m rows pc fp o k steps b out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) →
+    (n : ℕ) → fp + o < n → W.Step n (fp + o) (k.c0, k.c1, k.c2) (view m) (view post)
+refines m rows pc fp o k steps b out post rows' valid transition success =
+  elim transition [
+    | inl outside ↦ absurd (grind only (outside.1, success))
+    | inr rest ↦ elim rest [
+      | inl clash ↦ absurd (grind only (clash.2, success))
+      | inr ok ↦ rw ok.3 (after-set m (fp + o) (encode k) (valid ok.0).0 ok.1)
+    ]
+  ]
+
+-- For an already fetched SET, success is equivalent to a legal address and
+-- an unassigned cell or an identical old word. It is not enough to show one
+-- direction: rejecting every input would satisfy that implication.
+pub accepts-iff : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    Step m rows pc fp o k steps b out post rows' →
+    (out ≡ Ok (pc + 1, fp, steps + 1)) ↔
+       ((fp + o < 2 ^ 28) × ((view m (fp + o) ≡ None) ⊎
+         (view m (fp + o) ≡ Some (k.c0, k.c1, k.c2))))
+accepts-iff m rows pc fp o k steps b out post rows' transition = grind
+
+-- A fixed image satisfies the new memory iff it satisfies the old memory
+-- together with the ISA's equation at the effective address.
+pub fixed-witness : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    Step m rows pc fp o k steps b out post rows' →
+    out ≡ Ok (pc + 1, fp, steps + 1) →
+    (n : ℕ) → fp + o < n → (image : Image) →
+    Consistent n (view post) image ↔
+       (Consistent n (view m) image × (image (fp + o) ≡ (k.c0, k.c1, k.c2)))
+fixed-witness m rows pc fp o k steps b out post rows' valid transition success n fits =
+  set-iff n (fp + o) (k.c0, k.c1, k.c2) (view m) (view post)
+    (refines m rows pc fp o k steps b out post rows' valid transition success n fits)
+
+-- The concrete error branch cannot be consistent with this instruction.
+pub conflicting-image : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    Step m rows pc fp o k steps b out post rows' →
+    out ≡ Err Conflict →
+    (n : ℕ) → fp + o < n → (image : Image) → Consistent n (view m) image →
+    image (fp + o) ≢ (k.c0, k.c1, k.c2)
+conflicting-image m rows pc fp o k steps b out post rows' transition err n fits image consistent =
+  let a = fp + o in
+  let c = cell m a in
+  let known : view m a ≡ Some (limbs c.word) = grind in
+  let old = consistent a fits (limbs c.word) known in
+  grind
+
+-- n is the witness size, independent of the machine's implementation limit.
+-- This also proves the reverse direction for every compatible fixed witness.
+pub set-correct : (m : Mem) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    (fp + o < 2 ^ 28 → ready m (fp + o)) →
+    Step m rows pc fp o k steps b out post rows' →
+    (n : ℕ) (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × (fp + o < n) × Consistent n (view post) image) ↔
+    ((fp + o < 2 ^ 28) × (fp + o < n) × Consistent n (view m) image ×
+        (image (fp + o) ≡ (k.c0, k.c1, k.c2)))
+set-correct m rows pc fp o k steps b out post rows' valid transition n image =
+  let agree = fixed-witness m rows pc fp o k steps b out post rows' valid transition in
+  let clashes = conflicting-image m rows pc fp o k steps b out post rows' transition in
+  (λ h.
+    let ok = (accepts-iff m rows pc fp o k steps b out post rows' transition).0 h.0 in
+    let both = (agree h.0 n h.1 image).0 h.2 in
+    (ok.0, h.1, both.0, both.1),
+   λ h.
+    let success : out ≡ Ok (pc + 1, fp, steps + 1) =
+      elim transition [
+        | inl outside ↦ absurd (omega only (outside.0, h.0))
+        | inr inside ↦ elim inside [
+          | inl clash ↦ absurd (clashes clash.2 n h.1 image h.2 h.3)
+          | inr done ↦ done.2
+        ]
+      ] in
+    (success, h.1, (agree success n h.1 image).1 (h.2, h.3))
+  )
+
+-- One sufficient source of the increment bound: the prefix has at most
+-- thirty cell accesses per executed instruction.
+pub counter-room : (steps count : ℕ) → steps < 2 ^ 27 → count ≤ 30 * steps → count + 1 < 2 ^ 32
+counter-room steps count budget visits = omega
+
+
+-- Materializing unused cells does not change the logical memory. This
+-- argument concerns zero extension, independently of how pages are allocated.
+abbrev pub grow : Mem → ℕ → Mem
+grow m extra = record m { cells = m.cells ++ replicate extra empty }
+
+pub grow-cell : (m : Mem) (extra i : ℕ) → cell (grow m extra) i ≡ cell m i
+grow-cell m extra i = grind (elements, lengths)
+
+pub grow-view : (m : Mem) (extra i : ℕ) → view (grow m extra) i ≡ view m i
+grow-view m extra i = grind (grow-cell m extra i)
+
+pub fresh-ready : (m : Mem) (extra i : ℕ) → length m.cells ≤ i → i < length m.cells + extra →
+    ready (grow m extra) i
+fresh-ready m extra i beyond covered = grind (grow-cell m extra i, elements, lengths)
+
+-- A fresh address may lie beyond the current allocation. With any
+-- sufficient zero extension, the original partial assignment is the
+-- precondition on the image. No validity predicate for the whole VM is used.
+pub fresh-set : (m : Mem) (extra : ℕ) (rows : List Srow) (pc fp o : ℕ) (k : verifier-E) (steps b : ℕ)
+    (out : Result (ℕ × ℕ × ℕ) Fault) (post : Mem) (rows' : List Srow) →
+    length m.cells ≤ fp + o → fp + o < length m.cells + extra →
+    Step (grow m extra) rows pc fp o k steps b out post rows' →
+    (n : ℕ) (image : Image) →
+    ((out ≡ Ok (pc + 1, fp, steps + 1)) × (fp + o < n) × Consistent n (view post) image) ↔
+    ((fp + o < 2 ^ 28) × (fp + o < n) × Consistent n (view m) image ×
+        (image (fp + o) ≡ (k.c0, k.c1, k.c2)))
+fresh-set m extra rows pc fp o k steps b out post rows' beyond covered transition n image =
+  let eq = set-correct (grow m extra) rows pc fp o k steps b out post rows'
+      (λ _. fresh-ready m extra (fp + o) beyond covered) transition n image in
+  (λ h.
+    let facts = eq.0 h in
+    (facts.0, facts.1, (λ i below w known. facts.2 i below w (grind only (grow-view m extra i, known))), facts.3),
+   λ h. eq.1 (h.0, h.1, (λ i below w known. h.2 i below w (grind only (grow-view m extra i, known))), h.3))

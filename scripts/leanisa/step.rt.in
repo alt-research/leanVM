@@ -1,0 +1,299 @@
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+ghost { from native.List use get_elem? as item, set as update };
+
+@constants@
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fault { OutOfMemory, Conflict, BackSolveThroughZero }
+pub type ExecError = Fault;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State { Unwritten, Linked, Written }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct F192 {
+    pub c0: u64, pub c1: u64, pub c2: u64,
+}
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub word: F192, pub count: u32, pub state: State,
+}
+#[derive(Drop)]
+#[total]
+pub struct Mem { pub cells: Vec<Cell>, pub counts: u32, pub unwritten_reads: Vec<u32> }
+
+#[total]
+pub fn run_at(base: u32, offset: u32, len: u32) -> Result<u32, Fault>
+    ensures { result ≡ cond (leb (base + offset + len) (2 ^ 28)) (Ok (base + offset)) (Err types.OutOfMemory) }
+@run_at@
+
+#[total]
+pub fn cell_at(base: u32, offset: u32) -> Result<u32, Fault>
+    ensures { result ≡ cond (ltb (base + offset) (2 ^ 28)) (Ok (base + offset)) (Err types.OutOfMemory) }
+@cell_at@
+
+impl Mem {
+    // Flatten already covered pages. The index proof checks that the
+    // page quotient and masked slot select exactly the requested cell.
+    #[total]
+    fn at(&mut self, cell: u32) -> &mut Cell
+        requires { cell < length self.old.cells }
+        ensures read { item self.old.cells cell ≡ Some result.old }
+        ensures write { self.new ≡ record self.old { cells = update self.old.cells cell result.new } }
+    {
+        let c = cell as usize;
+        let page = c >> PAGE_LOG;
+        let slot = c & (PAGE - 1);
+        &mut self.cells[page * PAGE + slot]
+    }
+
+    #[total]
+    fn conflict(&self, _cell: u32, _v: F192) -> ExecError
+        ensures { result ≡ types.Conflict }
+    { Fault::Conflict }
+
+    #[total]
+    pub fn store(&mut self, cell: u32, v: F192) -> Result<bool, ExecError>
+        requires { cell < length self.old.cells }
+        ensures { (c : types.Cell) → item self.old.cells cell ≡ Some c → specs.Stored self.old cell c v result self.new }
+@store@
+
+    // No linked target is allowed. A reachable call would fail the
+    // totality proof of put, which retains the original branch.
+    fn spread(&mut self, _cell: u32, _v: F192) -> Result<(), ExecError>
+    { panic!() }
+
+    #[total]
+    pub fn put(&mut self, cell: u32, v: F192) -> Result<(), ExecError>
+        requires { specs.ready self.old cell }
+        ensures { specs.Put self.old cell v result self.new }
+@put@
+
+    #[total]
+    pub fn bump(&mut self, cell: u32) -> u32
+        requires { specs.ready self.old cell }
+        ensures { (result ≡ (specs.cell self.old cell).count) × (self.new ≡ specs.counted self.old cell) }
+@bump@
+
+    #[total]
+    pub fn put_counted(&mut self, cell: u32, v: F192) -> Result<u32, ExecError>
+        requires { specs.ready self.old cell }
+        ensures { specs.Counted self.old cell v result self.new }
+@put_counted@
+
+    #[total]
+    pub fn read(&mut self, cell: u32) -> (F192, u32)
+        requires { specs.ready self.old cell }
+        ensures word { result.0 ≡ (specs.cell self.old cell).word }
+        ensures count { result.1 ≡ (specs.cell self.old cell).count }
+        ensures memory { self.new ≡ specs.read self.old cell }
+@read@
+
+    // The harness represents a covered prefix. Lookup does not log a read.
+    #[total]
+    fn written(&self, cell: u32) -> bool
+        requires { cell < length self.now.cells }
+        ensures { result ≡ specs.written self.now cell }
+    {
+        self.cells[cell as usize].state == State::Written
+    }
+
+    #[total]
+    fn get(&self, cell: u32) -> F192
+        requires { cell < length self.now.cells }
+        ensures { result ≡ (specs.cell self.now cell).word }
+    {
+        self.cells[cell as usize].word
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Srow {
+    pub pc: u32, pub fp: u32, pub r: u32, pub bytecode_read: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Table { Set, Xor, Mul }
+
+#[derive(Clone, Copy)]
+pub struct Xrow {
+    pub pc: u32, pub fp: u32,
+    pub ra: u32, pub rb: u32, pub rc: u32, pub bytecode_read: u32,
+}
+
+impl Mem {
+    #[total]
+    fn row(&mut self, _table: Table, _row: usize)
+        ensures { self.new ≡ self.old }
+    {}
+}
+
+pub mod verifier {
+@log@
+    #[derive(Clone, Copy)]
+    pub struct E { pub c0: u64, pub c1: u64, pub c2: u64 }
+}
+impl F192 {
+    #[total]
+    pub const fn new(c0: u64, c1: u64, c2: u64) -> Self
+        ensures { result ≡ record { c0 = c0; c1 = c1; c2 = c2 } }
+@new@
+
+    #[total]
+    fn add(self, rhs: Self) -> Self
+        ensures { result ≡ specs.sum self rhs }
+@add@
+}
+
+@arithmetic@
+
+#[total]
+pub fn from_scalar(value: verifier::E) -> F192
+    ensures { result ≡ specs.encode value }
+@from_scalar@
+
+#[derive(Clone, Copy)]
+enum Op { Set { o: u32, k: verifier::E } }
+
+pub mod dispatch {
+    use super::*;
+    // The projection keeps the fault and discards its source location.
+    use super::cell_at as at;
+
+    #[total]
+    pub fn step(
+        m: &mut Mem, set: &mut Vec<Srow>, bytecode_count: &mut [u32],
+        mut pc: u32, fp: u32, o: u32, k: verifier::E, mut steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length bytecode_count.old }
+        requires { length bytecode_count.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits bytecode_count.old pc ≤ steps }
+        requires { fp + o < 2 ^ 28 → specs.ready m.old (fp + o) }
+        ensures visits { bytecode_count.new ≡ specs.fetch bytecode_count.old pc }
+        ensures transition {
+            specs.Step m.old set.old pc fp o k steps (specs.visits bytecode_count.old pc) result m.new set.new
+        }
+    {
+@fetch@
+        let op = Op::Set { o, k };
+        match op {
+@dispatch@
+        }
+@increment@
+        Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn xor_step(
+        m: &mut Mem, xor: &mut Vec<Xrow>, bytecode_count: &mut [u32],
+        mut pc: u32, fp: u32, a: u32, b: u32, c: u32, mut steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length bytecode_count.old }
+        requires { length bytecode_count.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits bytecode_count.old pc ≤ steps }
+        requires { specs.XorReady m.old (fp + a) (fp + b) (fp + c) }
+        ensures visits { bytecode_count.new ≡ specs.fetch bytecode_count.old pc }
+        ensures transition {
+            specs.XorStep m.old xor.old pc fp (fp + a) (fp + b) (fp + c) steps
+                (specs.visits bytecode_count.old pc) result m.new xor.new
+        }
+    {
+@xor_fetch@
+@xor_dispatch@
+@xor_increment@
+        Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn set_xor(
+        m: &mut Mem, set: &mut Vec<Srow>, xor: &mut Vec<Xrow>, counts: &mut [u32],
+        pc: u32, fp: u32, o: u32, k: verifier::E, a: u32, b: u32, c: u32, steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length counts.old }
+        requires { length counts.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits counts.old pc ≤ steps }
+        requires { fp + o < 2 ^ 28 → specs.ready m.old (fp + o) }
+        requires {
+            specs.Continues m.old (fp + o) k →
+              (pc + 1 < length counts.old) × (steps + 1 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 1) ≤ steps) ×
+              specs.XorReady (specs.afterSet m.old (fp + o) k) (fp + a) (fp + b) (fp + c)
+        }
+        ensures {
+            specs.Pair m.old set.old xor.old counts.old pc fp o k (fp + a) (fp + b) (fp + c)
+                steps result m.new set.new xor.new counts.new
+        }
+    {
+        let (next, frame, done) = step(m, set, counts, pc, fp, o, k, steps)?;
+        xor_step(m, xor, counts, next, frame, a, b, c, done)
+    }
+
+    #[total]
+    fn infer(m: &mut Mem, aa: u32, ab: u32, ac: u32) -> Result<(), ExecError>
+        requires { specs.Lookup m.old aa ab ac }
+        ensures { specs.Inferred m.old aa ab ac result m.new }
+    {
+@infer@
+        Ok(())
+    }
+
+    #[total]
+    pub fn mul_step(
+        m: &mut Mem, mul: &mut Vec<Xrow>, bytecode_count: &mut [u32],
+        mut pc: u32, fp: u32, a: u32, b: u32, c: u32, mut steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length bytecode_count.old }
+        requires { length bytecode_count.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits bytecode_count.old pc ≤ steps }
+        requires { specs.MulReady m.old (fp + a) (fp + b) (fp + c) }
+        ensures visits { bytecode_count.new ≡ specs.fetch bytecode_count.old pc }
+        ensures transition {
+            specs.MulStep m.old mul.old pc fp (fp + a) (fp + b) (fp + c) steps
+                (specs.visits bytecode_count.old pc) result m.new mul.new
+        }
+    {
+@mul_fetch@
+@mul_dispatch@
+@mul_increment@
+        Ok((pc, fp, steps))
+    }
+
+    #[total]
+    pub fn set_xor_mul(
+        m: &mut Mem, set: &mut Vec<Srow>, xor: &mut Vec<Xrow>, mul: &mut Vec<Xrow>,
+        counts: &mut [u32], pc: u32, fp: u32, o: u32, k: verifier::E,
+        x: u32, y: u32, z: u32, a: u32, b: u32, c: u32, steps: usize,
+    ) -> Result<(u32, u32, usize), ExecError>
+        requires { pc < length counts.old }
+        requires { length counts.old ≤ 2 ^ 30 }
+        requires { steps < 2 ^ 27 }
+        requires { specs.visits counts.old pc ≤ steps }
+        requires { fp + o < 2 ^ 28 → specs.ready m.old (fp + o) }
+        requires {
+            specs.Continues m.old (fp + o) k →
+              (pc + 1 < length counts.old) × (steps + 1 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 1) ≤ steps) ×
+              specs.XorReady (specs.afterSet m.old (fp + o) k) (fp + x) (fp + y) (fp + z)
+        }
+        requires {
+            specs.PrefixOK m.old (fp + o) k (fp + x) (fp + y) (fp + z) →
+              (pc + 2 < length counts.old) × (steps + 2 < 2 ^ 27) ×
+              (specs.visits counts.old (pc + 2) ≤ steps) ×
+              specs.MulReady (specs.afterXor (specs.afterSet m.old (fp + o) k) (fp + x) (fp + y) (fp + z))
+                 (fp + a) (fp + b) (fp + c)
+        }
+        ensures {
+            specs.Triple m.old set.old xor.old mul.old counts.old pc fp o k
+                (fp + x) (fp + y) (fp + z) (fp + a) (fp + b) (fp + c)
+                steps result m.new set.new xor.new mul.new counts.new
+        }
+    {
+        let (next, frame, done) = set_xor(m, set, xor, counts, pc, fp, o, k, x, y, z, steps)?;
+        mul_step(m, mul, counts, next, frame, a, b, c, done)
+    }
+}

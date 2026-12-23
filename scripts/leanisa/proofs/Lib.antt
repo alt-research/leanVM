@@ -1,0 +1,34 @@
+pub mod Address
+pub mod Witness
+pub mod Refinement
+pub mod Budget
+pub mod XorWitness
+pub mod Xor
+pub mod Access
+pub mod Composition
+pub mod Arithmetic
+pub mod Karatsuba
+pub mod MulWitness
+pub mod Mul
+pub mod MulBudget
+pub mod Triple
+pub mod Solve
+
+pub from Rattle.leanisa.crate.proofs.Arithmetic use
+    kmul_bits-default_tactic, sq_n-default_tactic, impl-F192-2-inv-default_tactic
+pub from Rattle.leanisa.crate.proofs.Karatsuba use impl-F192-2-mul-default_tactic
+
+from native.Bits use bit_and-two-pow-sub-one
+from RattleGenerated.Prelude use ℕ, List, Some, bit_and, ◌%◌, ◌≡◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same
+from native.List use get_elem?, get_elem?-eq-get_or, set, set-get_or, get_or-set-ne, set-set
+
+pub restore : {A : Type 0} (xs : List A) (i : ℕ) (v : A) →
+    get_elem? xs i ≡ Some v → set xs i v ≡ xs
+restore xs i v present = grind (set-get_or xs i v, get_elem?-eq-get_or xs v (at_bound xs i present))
+
+pub page-mask : (i : ℕ) → bit_and i 65535 ≡ i % 65536
+page-mask i = bit_and-two-pow-sub-one 16 i
+
+pub ruleset default_tactic = (with_elements, restore, set-set, at_set_same, page-mask, get_or-set-ne)
