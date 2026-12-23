@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Initial {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.encoding.crate.needs {𝓁} as needs
+from std.List use append_assoc
+from std.Path use refl
+
+pub emit-loop-word-init : needs.emit-loop-word-init-goal
+emit-loop-word-init it = (it.args.members, refl, grind (append_assoc))
