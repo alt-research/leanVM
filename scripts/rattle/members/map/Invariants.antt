@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.members.crate.given use grouped-given
+from Rattle.members.specs use Holds
+from native.List use length
+
+abbrev pub grouped {𝓁} : grouped-given {𝓁, _}
+grouped = record {
+    loop-position = λ now. Holds now.block.now now.members now.position-iterator.source;
+    loop-position-measure = λ now. length now.position-iterator.source.source;
+}
