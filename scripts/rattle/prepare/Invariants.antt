@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.prepared.crate.given use prepare-given
+from Rattle.prepared.specs use History
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub prepare {𝓁} : prepare-given {𝓁, _}
+prepare = record {
+    loop-block = λ it. (it.block-iterator.size ≡ 8192)
+        × History it.args.bytecode.now it.args.digest it.block-iterator.rest it.out;
+    loop-block-measure = λ it. length it.block-iterator.rest;
+}
