@@ -1,0 +1,46 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+@state@
+@digest_type@
+@rate@
+
+#[total]
+pub fn pad(state: &mut State, len: usize)
+    ensures { state.new ≡ specs.pad state.old len }
+{
+@pad@
+}
+
+#[total]
+pub fn digest(state: State) -> Digest
+    ensures { result ≡ specs.digest state }
+{
+@digest@
+}
+
+// Model the callback by a supplied word slice. An arbitrary value beyond
+// its end makes the check depend on the guard in the extracted code.
+#[total]
+pub fn absorb(mut state: State, len: usize, words: &[u64], extra: u64) -> State
+    ensures { specs.Absorbed state result words.now (len / 136) }
+{
+    let count = words.len();
+    let word = |i: usize| words.get(i).copied().unwrap_or(extra);
+@final_guard@
+@blocks@
+@final_loop@
+    state
+}
+
+#[total]
+pub fn full(mut state: State, len: usize, words: &[u64], extra: u64, block: usize) -> State
+    requires { block < len / 136 }
+    ensures { specs.Absorbed state result words.now block }
+{
+    let count = words.len();
+    let word = |i: usize| words.get(i).copied().unwrap_or(extra);
+@full_guard@
+@full_loop@
+    state
+}

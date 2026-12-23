@@ -1,0 +1,35 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+ghost { from native.List use take, drop };
+
+@iv_word@
+
+/// Model the hash call with an arbitrary four-word reply. The caller must satisfy
+/// the length and callback contracts for the request before it can use this reply.
+#[total]
+pub fn response<F: Fn(usize) -> u64>(
+    count: usize, len: usize, word: F, bytecode: &[u64], digest: [u64; 4]
+) -> [u64; 4]
+    requires count_ok { count ≡ length bytecode.now + 2 }
+    requires len_ok { len ≡ 9 + 8 * length bytecode.now }
+    requires ready { (k : ℕ) → k < count → F-Fn.pre word k }
+    requires completes { (c : _) (k : ℕ) → k < count → F-Fn.call-total_if c (record { now = word }) k }
+    requires safe { (c : _) (k : ℕ) → k < count → F-Fn.call-allows c (record { now = word }) k panic → ⊥ }
+    requires contents { (k v : ℕ) → k < count → F-Fn.post word k v → v ≡ specs.iv_word bytecode.now k }
+    ensures { result ≡ digest }
+{
+    digest
+}
+
+/// Check the header for every digest and every subsequent block stream.
+#[total]
+pub fn header(bytecode: &[u64], digest: [u64; 4]) -> Vec<u64>
+    requires { 9 + 8 * length bytecode.now < 2 ^ 64 }
+    ensures words { result ≡ digest ++ [ length bytecode.now ] }
+    ensures size { length result ≡ 5 }
+    ensures prefix { (body : List ℕ) → take 5 (result ++ body) ≡ digest ++ [ length bytecode.now ] }
+    ensures rest { (body : List ℕ) → drop 5 (result ++ body) ≡ body }
+{
+@caller@
+    out
+}
