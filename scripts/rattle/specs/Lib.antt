@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use
+    List, bit_or, cond, eqb, ℕ, ◌*◌, ◌%◌, ◌/◌, ◌^◌, ◌-◌, ◌∷◌, ◌++◌, []
+from native.List use get_or
+
+-- The extended array of NativeVm.Model.ivWords, including its final zero.
+abbrev pub ext : List ℕ → ℕ → ℕ
+ext xs i = get_or ((0x31 * 2 ^ 56) ∷ (xs ++ [ 0 ])) i 0
+
+abbrev pub iv_word : List ℕ → ℕ → ℕ
+iv_word xs k = cond (eqb k 0) 0x762d6d766e61656c
+  (bit_or (ext xs (k - 1) / 2 ^ 56) (ext xs k * 2 ^ 8 % 2 ^ 64))
