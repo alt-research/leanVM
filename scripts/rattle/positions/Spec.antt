@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use List, bit_or, ℕ, ◌*◌, ◌%◌, ◌^◌
+from std.List use foldr
+
+abbrev pub step : ℕ → ℕ → ℕ
+step w p = bit_or (w * 2 ^ 16 % 2 ^ 64) p
+
+abbrev pub pack : List ℕ → ℕ
+pack xs = foldr (λ p w. step w p) 0 xs

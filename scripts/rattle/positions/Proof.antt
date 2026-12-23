@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget, ℕ
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.positions.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Listing use backwards, folds
+from Rattle.positions.specs use pack, step
+from std.List use List, [], ◌∷◌, foldl, foldl-append, reverse, reverse-cons
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+right : (xs : List ℕ) → foldl step 0 (reverse xs) ≡ pack xs
+right [] = refl
+right (p ∷ ps) =
+    ap (foldl step 0) (reverse-cons p ps)
+    ∙ foldl-append step 0 (reverse ps) [ p ]
+    ∙ ap (λ w. step w p) (right ps)
+
+pub pack-returns : needs.pack-returns-goal
+pack-returns it =
+    folds {h = step} it.fold.ensures.value (backwards it.rev.ensures.value it.iter.ensures.value) grind
+    ∙ right _
